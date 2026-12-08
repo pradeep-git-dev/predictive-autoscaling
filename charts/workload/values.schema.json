@@ -44,6 +44,9 @@
         "intervalSeconds": {"type": "number", "exclusiveMinimum": 0},
         "historyMinutes": {"type": "integer", "minimum": 1},
         "query": {"type": "string"},
+        "observationTimestampQuery": {"type": "string"},
+        "maxForecastAgeSeconds": {"type": "integer", "minimum": 1},
+        "maxObservationAgeSeconds": {"type": "integer", "minimum": 1},
         "liveStepSeconds": {"type": "integer", "minimum": 5},
         "liveHistorySeconds": {"type": "integer", "minimum": 15},
         "liveHorizonSeconds": {"type": "integer", "minimum": 5}

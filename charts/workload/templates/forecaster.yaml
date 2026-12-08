@@ -53,6 +53,9 @@ spec:
             - {name: PAS_MODEL, value: {{ .Values.forecaster.model | quote }}}
             - {name: PAS_LANE, value: {{ .Release.Namespace | quote }}}
             - {name: PAS_PROMETHEUS_URL, value: {{ .Values.forecaster.prometheusUrl | quote }}}
+            - {name: PAS_WORKLOAD, value: {{ .Values.app.name | quote }}}
+            - {name: PAS_OBSERVATION_TIMESTAMP_QUERY, value: {{ .Values.forecaster.observationTimestampQuery | quote }}}
+            - {name: PAS_MAX_OBSERVATION_AGE_SECONDS, value: {{ .Values.forecaster.maxObservationAgeSeconds | quote }}}
             - {name: PAS_QUERY, value: {{ .Values.forecaster.query | quote }}}
             - {name: PAS_LIVE_STEP_SECONDS, value: {{ .Values.forecaster.liveStepSeconds | quote }}}
             - {name: PAS_LIVE_HISTORY_SECONDS, value: {{ .Values.forecaster.liveHistorySeconds | quote }}}

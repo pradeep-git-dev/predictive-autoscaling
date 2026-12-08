@@ -39,6 +39,9 @@ forecaster:
   liveHistorySeconds: 180
   liveHorizonSeconds: 60
   query: ""
+  observationTimestampQuery: ""
+  maxForecastAgeSeconds: 90
+  maxObservationAgeSeconds: 45
   model: naive              # naive | linear | last | arima | lstm | lstm-p90 | oracle
   quantile: ""              # e.g. "0.9" for naive/arima; LSTM quantile models ignore this
   horizon: 10

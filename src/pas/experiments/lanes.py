@@ -26,6 +26,7 @@ def lane_values(cfg: Config, lane: str, scaler: str, *, startup_delay: int | Non
                           f"(have: {', '.join(cfg.lanes)})")
     preset = cfg.scaler(scaler)
     mode = preset["mode"]
+    per_pod_rps = float(preset.get("per_pod_rps", cfg.capacity.per_pod_rps))
     images = images or {}
     app_repo, app_tag = images.get("demo-api") or image_ref(cfg, "demo-api")
     values: dict[str, Any] = {
@@ -44,7 +45,7 @@ def lane_values(cfg: Config, lane: str, scaler: str, *, startup_delay: int | Non
             "cpuTargetPercent": int(preset.get("cpu_target_percent", 70)),
             "behavior": preset.get("behavior", {}),
             "hybrid": bool(preset.get("hybrid", True)),
-            "thresholdRps": round(cfg.forecast.keda_threshold(cfg.capacity.per_pod_rps), 3),
+            "thresholdRps": round(cfg.forecast.keda_threshold(per_pod_rps), 3),
         },
     }
     if mode == "predictive":
@@ -58,6 +59,7 @@ def lane_values(cfg: Config, lane: str, scaler: str, *, startup_delay: int | Non
             "lead": f"{cfg.forecast.lead_minutes[0]},{cfg.forecast.lead_minutes[1]}",
             "intervalSeconds": cfg.forecast.interval_seconds,
             "historyMinutes": cfg.forecast.history_minutes,
+            "maxForecastAgeSeconds": preset.get("max_forecast_age_seconds", 90),
         }
         if preset["model"] == "linear":
             values["forecaster"].update(
@@ -66,6 +68,8 @@ def lane_values(cfg: Config, lane: str, scaler: str, *, startup_delay: int | Non
                 liveHistorySeconds=preset.get("live_history_seconds", 180),
                 liveHorizonSeconds=preset.get("live_horizon_seconds", 60),
                 query=preset.get("query", ""),
+                observationTimestampQuery=preset.get("observation_timestamp_query", ""),
+                maxObservationAgeSeconds=preset.get("max_observation_age_seconds", 45),
             )
     return values
 

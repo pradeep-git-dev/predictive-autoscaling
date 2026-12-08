@@ -88,7 +88,7 @@ scalers:
         policies: [{type: Percent, value: 100, periodSeconds: 15}]
       scaleDown:
         stabilizationWindowSeconds: 300
-  linear-live:
+  linear-live: &linear_live
     mode: predictive
     model: linear
     cpu_target_percent: *tuned_cpu
@@ -96,7 +96,13 @@ scalers:
     interval_seconds: 15
     live_step_seconds: 15
     live_history_seconds: 180
-    live_horizon_seconds: 60
+    live_horizon_seconds: 120
+    per_pod_rps: 100  # highest rate tested in the local Phase 2 single-pod capacity check
+    max_forecast_age_seconds: 45
+    max_observation_age_seconds: 45
+  linear-live-only:
+    <<: *linear_live
+    hybrid: false
   naive:     {mode: predictive, model: naive, cpu_target_percent: *tuned_cpu, behavior: *tuned_behavior}
   arima:     {mode: predictive, model: arima, cpu_target_percent: *tuned_cpu, behavior: *tuned_behavior}
   arima-p90: {mode: predictive, model: arima, quantile: 0.9, cpu_target_percent: *tuned_cpu, behavior: *tuned_behavior}
