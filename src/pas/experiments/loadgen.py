@@ -31,7 +31,7 @@ def prometheus_url(cfg: Config) -> str:
 
 
 def k6_job(cfg: Config, *, name: str, namespace: str, script: str, run_id: str,
-           env: dict[str, str], with_window: bool) -> dict:
+           env: dict[str, str], with_window: bool, guided: bool = False) -> dict:
     env = {
         "K6_PROMETHEUS_RW_SERVER_URL": f"{prometheus_url(cfg)}/api/v1/write",
         "K6_PROMETHEUS_RW_TREND_STATS": "p(95),p(99),avg",
@@ -40,6 +40,8 @@ def k6_job(cfg: Config, *, name: str, namespace: str, script: str, run_id: str,
     }
     labels = {"app.kubernetes.io/part-of": "pas", "app.kubernetes.io/name": "k6",
               "pas.dev/run": run_id}
+    if guided:
+        labels["pas.dev/guided"] = "true"
     volumes = [{"name": "scripts", "configMap": {"name": "pas-k6-scripts"}}]
     mounts = [{"name": "scripts", "mountPath": "/scripts", "readOnly": True}]
     if with_window:
@@ -81,7 +83,7 @@ def k6_job(cfg: Config, *, name: str, namespace: str, script: str, run_id: str,
 
 
 def start_k6(cfg: Config, *, namespace: str, run_id: str, script: str, env: dict[str, str],
-             window: Path | None = None) -> str:
+             window: Path | None = None, guided: bool = False) -> str:
     """Create the script/window ConfigMaps and the Job; return the Job name."""
     name = f"k6-{run_id}".lower()[:52].rstrip("-")
     loadgen = cfg.root / "loadgen"
@@ -94,7 +96,7 @@ def start_k6(cfg: Config, *, namespace: str, run_id: str, script: str, env: dict
         capture=True, quiet=True)
     apply(manifests, quiet=True)
     apply(k6_job(cfg, name=name, namespace=namespace, script=script, run_id=run_id, env=env,
-                 with_window=window is not None))
+                 with_window=window is not None, guided=guided))
     print(f"k6 job {namespace}/{name} started")
     return name
 

@@ -225,6 +225,32 @@ def build_images(cfg: Config, names: list[str], tag: str | None = None,
     return images
 
 
+def ensure_local_images(cfg: Config) -> None:
+    """Reuse images already on the required kind nodes or load/build the missing ones."""
+    images = load_state(cfg).get("images", {})
+    build = []
+    for name in IMAGES:
+        if name not in images:
+            build.append(name)
+            continue
+        ref = f"{LOCAL_REPO}/{name}:{images[name]}"
+        nodes = _pool_nodes(_image_pools(cfg, name))
+        missing = [node for node in nodes if run(
+            ["docker", "exec", node, "crictl", "inspecti", f"docker.io/{ref}"],
+            check=False, capture=True, quiet=True, timeout=15).returncode]
+        if not missing:
+            continue
+        exists = run(["docker", "image", "inspect", ref], check=False, capture=True,
+                     quiet=True, timeout=15)
+        if exists.returncode:
+            build.append(name)
+        else:
+            run(["kind", "load", "docker-image", ref, "--name", cfg.cluster.kind_name,
+                 "--nodes", ",".join(missing)], timeout=240)
+    if build:
+        build_images(cfg, build, with_lstm=False)
+
+
 def image_ref(cfg: Config, name: str) -> tuple[str, str]:
     tag = load_state(cfg).get("images", {}).get(name)
     if not tag:

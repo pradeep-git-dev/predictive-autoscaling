@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import platform
+import subprocess
 import sys
 import time
 
@@ -212,12 +213,17 @@ def cmd_forward(cfg: Config, args: argparse.Namespace) -> None:
     from pas.infra import grafana_password
     from pas.kube import port_forward
 
-    if args.command == "grafana":
+    if args.command in ("grafana", "dashboard"):
         service, remote, local = cfg.cluster.grafana_service, 80, args.port or 3000
-        print(f"Grafana: user admin, password {grafana_password()}")
     else:
         service, remote, local = cfg.cluster.prometheus_service, 9090, args.port or 9090
     with port_forward(service, remote, local) as url:
+        if args.command in ("grafana", "dashboard"):
+            print(f"Grafana: user admin, password {grafana_password()}")
+        if args.command == "dashboard":
+            from pas.experiments.live import DASHBOARD_UID
+
+            url += f"/d/{DASHBOARD_UID}?var-lane={args.lane}&from=now-15m&to=now"
         print(f"{args.command} at {url}  (Ctrl+C to stop)", flush=True)
         try:
             while True:
@@ -253,23 +259,11 @@ def cmd_smoke(cfg: Config, args: argparse.Namespace) -> None:
 
 
 def cmd_live_load(cfg: Config, args: argparse.Namespace) -> None:
-    import math
-    import time
+    from pas.experiments.live import start_load
+    from pas.experiments.loadgen import finish_k6
 
-    from pas.experiments.lanes import APP
-    from pas.experiments.loadgen import finish_k6, start_k6
-    from pas.kube import CommandError
-
-    if args.lane not in cfg.lanes:
-        raise ConfigError(f"unknown lane {args.lane!r}")
-    if (args.stage_seconds < 1 or not all(math.isfinite(rate) and rate >= 0 for rate in args.rates)
-            or not any(args.rates)):
-        raise ConfigError("live load needs positive stage duration and finite non-negative rates")
-    env = {"TARGET": f"http://{APP}.{args.lane}.svc",
-           "RATES": ",".join(map(str, args.rates)), "STAGE_SECONDS": str(args.stage_seconds)}
     started = time.time()
-    run_id = time.strftime("live-%Y%m%d-%H%M%S") + f"-{time.time_ns() % 1_000_000_000:09d}"
-    job = start_k6(cfg, namespace=args.lane, run_id=run_id, script="live.js", env=env)
+    job = start_load(cfg, args.lane, args.rates, args.stage_seconds)
     result = finish_k6(args.lane, job, started, len(args.rates) * args.stage_seconds + 180)
     if not result.ok or not result.summary or not result.summary["requests"]:
         raise CommandError(f"live load failed: kubectl -n {args.lane} logs job/{job}")
@@ -351,15 +345,47 @@ def cmd_analyze(cfg: Config, args: argparse.Namespace) -> None:
     print(f"\nwritten: {out / 'runs.csv'}, {out / 'summary.md'}")
 
 
+def cmd_live_tools(cfg: Config, args: argparse.Namespace) -> None:
+    from pas import infra
+    from pas.experiments import live
+
+    if args.command == "init":
+        live.initialize(cfg)
+    elif args.command == "up":
+        live.up(cfg, args.lane, args.mode)
+        live.await_baseline(cfg, args.lane)
+    elif args.command == "reset":
+        live.reset(cfg, args.lane)
+    elif args.command == "down":
+        live.require_local(cfg)
+        infra.ensure_context(cfg)
+        infra.cluster_power(cfg, "stop")
+    elif args.command == "dashboard":
+        live.validate_lane(cfg, args.lane)
+        if not 1 <= args.port <= 65535:
+            raise ConfigError("dashboard port must be between 1 and 65535")
+        print(f"Headlamp Desktop: select {infra.cluster_info(cfg)['context']} → "
+              f"Workloads → Deployments → {args.lane}/demo-api.", flush=True)
+        cmd_forward(cfg, args)
+    else:
+        live.status(cfg, args.lane, watch=args.command == "watch")
+
+
 def cmd_demo(cfg: Config, args: argparse.Namespace) -> None:
     from pas.experiments.runner import demo_start
     from pas.kube import run
+
+    if args.action == "live":
+        from pas.experiments import live
+
+        live.demo(cfg, args.lane, args.mode, args.rates or live.RATES, args.stage_seconds, args.yes)
+        return
 
     lanes = {args.reactive_lane: args.reactive, args.predictive_lane: args.predictive}
     if args.action == "start":
         demo_start(cfg, args.window, lanes)
         print("\nBoth lanes are replaying the same load. Watch it with `pas grafana` "
-              "(dashboard: Predictive autoscaling, lanes: both).")
+              "(dashboard: Predictive autoscaling. Open one tab per lane).")
     else:
         for lane in lanes:
             run(["kubectl", "-n", lane, "delete", "job", "-l", "app.kubernetes.io/name=k6",
@@ -554,8 +580,29 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--baseline", default="hpa-tuned")
     a.add_argument("--plots", action="store_true", help="one figure per run")
 
-    dm = sub.add_parser("demo", help="side-by-side reactive vs predictive replay")
-    dm.add_argument("action", choices=["start", "stop"])
+    sub.add_parser("init", help="start or verify kind and monitoring")
+    sub.add_parser("down", help="stop kind while keeping cluster data")
+    for name, help_text in (
+        ("up", "prepare and deploy the live demonstration"),
+        ("status", "show the live deployment and forecasts"),
+        ("watch", "watch traffic, forecasts and scaling"),
+        ("reset", "stop guided load and wait for the baseline replica count"),
+        ("dashboard", "open a Grafana port-forward and show Headlamp navigation"),
+    ):
+        command = sub.add_parser(name, help=help_text)
+        command.add_argument("--lane", default="lane-b")
+        if name == "up":
+            command.add_argument("--mode", choices=["predictive", "hybrid"], default="predictive")
+        if name == "dashboard":
+            command.add_argument("--port", type=int, default=3000)
+
+    dm = sub.add_parser("demo", help="guided live autoscaling or side-by-side historical replay")
+    dm.add_argument("action", choices=["start", "stop", "live"])
+    dm.add_argument("--lane", default="lane-b")
+    dm.add_argument("--mode", choices=["predictive", "hybrid"], default="predictive")
+    dm.add_argument("--rates", type=float, nargs="+", help="live stage targets in RPS")
+    dm.add_argument("--stage-seconds", type=int, default=60)
+    dm.add_argument("--yes", action="store_true", help="start live traffic without pausing")
     dm.add_argument("--window", default="WD")
     dm.add_argument("--reactive", default="hpa-tuned")
     dm.add_argument("--predictive", default="arima")
@@ -566,10 +613,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 #: commands that act on the cluster; they first check the kubectl context points at it
 CLUSTER_COMMANDS = {"platform", "grafana", "prometheus", "lane", "smoke", "capacity", "lag",
-                    "demo", "live-load"}
+                    "demo", "live-load", "status", "watch", "reset", "dashboard"}
 
 
 def _needs_cluster(cfg: Config, args: argparse.Namespace) -> bool:
+    if args.command == "demo" and args.action == "live":
+        return False
     if args.command == "experiment":
         return args.action == "run" and not args.dry_run
     # A local build copies images into the kind nodes; an ACR build needs no kubectl.
@@ -581,7 +630,8 @@ HANDLERS = {"data": cmd_data, "train": cmd_train, "backtest": cmd_backtest, "inf
             "prometheus": cmd_forward, "lane": cmd_lane, "smoke": cmd_smoke,
             "capacity": cmd_capacity, "live-load": cmd_live_load,
             "lag": cmd_lag, "experiment": cmd_experiment, "analyze": cmd_analyze,
-            "demo": cmd_demo}
+            "demo": cmd_demo, **dict.fromkeys(
+                ("init", "up", "down", "status", "watch", "reset", "dashboard"), cmd_live_tools)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -602,7 +652,7 @@ def main(argv: list[str] | None = None) -> int:
             ensure_context(cfg)
         HANDLERS[args.command](cfg, args)
         return 0
-    except (ConfigError, CommandError, FileNotFoundError) as exc:
+    except (ConfigError, CommandError, FileNotFoundError, subprocess.TimeoutExpired) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

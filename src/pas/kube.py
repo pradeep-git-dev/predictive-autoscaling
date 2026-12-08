@@ -160,6 +160,12 @@ def port_forward(service: str, remote_port: int, local_port: int | None = None,
     """Forward `namespace/service` to localhost and yield its base URL."""
     namespace, name = service.split("/", 1)
     local_port = local_port or _free_port()
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", local_port))
+        except OSError as exc:
+            raise CommandError(f"local port {local_port} is unavailable. "
+                               "Choose another port or stop the existing forward.") from exc
     exe = require_tool("kubectl")
     proc = subprocess.Popen([exe, "-n", namespace, "port-forward", f"svc/{name}",
                              f"{local_port}:{remote_port}"],
