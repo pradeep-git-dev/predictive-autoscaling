@@ -49,6 +49,8 @@ class Settings:
     lane: str = "default"
     prometheus_url: str = "http://localhost:9090"
     query: str = ""
+    observation_timestamp_query: str = ""
+    workload: str = ""
     window_file: str = ""
     interval_seconds: float = 30.0
     horizon: int = 10
@@ -59,6 +61,7 @@ class Settings:
     live_step_seconds: int = 15
     live_history_seconds: int = 180
     live_horizon_seconds: int = 60
+    max_observation_age_seconds: int = 45
 
     def __post_init__(self) -> None:
         if self.model != "linear":
@@ -71,13 +74,27 @@ class Settings:
                 or self.live_history_seconds % step or self.live_horizon_seconds % step):
             raise ValueError("linear forecast history and horizon must be multiples of the step "
                              "(step >= 5s, history >= 3 steps, horizon >= 1 step)")
+        if self.max_observation_age_seconds <= 0:
+            raise ValueError("maximum observation age must be positive")
+        if self.query and not self.observation_timestamp_query:
+            raise ValueError("a custom live query needs a source observation timestamp query")
         if self.window_file or self.model_path or self.quantile is not None:
             raise ValueError("linear uses live observations and supports point forecasts only")
 
     @property
+    def observed_counter(self) -> str:
+        selector = f'namespace="{self.lane}"'
+        if self.workload:
+            selector += f',service="{self.workload}"'
+        return f"demo_requests_received_total{{{selector}}}"
+
+    @property
     def observed_query(self) -> str:
-        return self.query or (
-            f'sum(rate(demo_requests_received_total{{namespace="{self.lane}"}}[1m]))')
+        return self.query or f"sum(rate({self.observed_counter}[1m]))"
+
+    @property
+    def source_timestamp_query(self) -> str:
+        return self.observation_timestamp_query or f"min(timestamp({self.observed_counter}))"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -90,6 +107,8 @@ class Settings:
             lane=env("PAS_LANE", "default"),
             prometheus_url=env("PAS_PROMETHEUS_URL", "http://localhost:9090"),
             query=env("PAS_QUERY", ""),
+            observation_timestamp_query=env("PAS_OBSERVATION_TIMESTAMP_QUERY", ""),
+            workload=env("PAS_WORKLOAD", ""),
             window_file=env("PAS_WINDOW_FILE", ""),
             interval_seconds=float(env("PAS_INTERVAL_SECONDS", "30")),
             horizon=int(env("PAS_HORIZON", "10")),
@@ -100,6 +119,7 @@ class Settings:
             live_step_seconds=int(env("PAS_LIVE_STEP_SECONDS", "15")),
             live_history_seconds=int(env("PAS_LIVE_HISTORY_SECONDS", "180")),
             live_horizon_seconds=int(env("PAS_LIVE_HORIZON_SECONDS", "60")),
+            max_observation_age_seconds=int(env("PAS_MAX_OBSERVATION_AGE_SECONDS", "45")),
         )
 
 
@@ -131,6 +151,9 @@ class Metrics:
         self.last_success = Gauge("pas_forecast_last_success_timestamp_seconds",
                                   "Unix time of the last successful forecast", ["lane"],
                                   registry=registry)
+        self.source_timestamp = Gauge("pas_source_observation_timestamp_seconds",
+                                      "Oldest latest source scrape used for the live forecast",
+                                      ["lane"], registry=registry)
         self.errors = Counter("pas_forecast_errors", "Failed forecast cycles", ["lane"],
                               registry=registry)
         self.duration = Histogram("pas_forecast_duration_seconds",
@@ -189,6 +212,8 @@ class ForecasterService:
             self.metrics.forecast.labels(lane, self.model_label, str(h)).set(float(value))
         if result.last_observed is not None:
             self.metrics.observed.labels(lane).set(result.last_observed)
+        if result.observation_timestamp is not None:
+            self.metrics.source_timestamp.labels(lane).set(result.observation_timestamp)
         self.metrics.last_success.labels(lane).set(now)
         return result
 
@@ -203,12 +228,17 @@ def create_app(settings: Settings | None = None,
         live = settings.model == "linear"
         step = settings.live_step_seconds if live else 60
         live_horizon = settings.live_horizon_seconds // step
+        def observation_timestamp(at: float) -> float:
+            return prom.query_value(settings.source_timestamp_query, at)
+
         engine = Engine(
             model=build_model(settings, window),
             fetch=lambda start, end, step: prom.query_range_single(query, start, end, step),
             horizon=live_horizon if live else settings.horizon,
             lead=(1, live_horizon) if live else settings.lead,
             live_step_seconds=step,
+            fetch_observation_timestamp=observation_timestamp if live else None,
+            max_observation_age_seconds=settings.max_observation_age_seconds,
             live_history_samples=settings.live_history_seconds // step if live else None,
             ingest_delay_seconds=5 if live else 20,
             quantile=settings.quantile,

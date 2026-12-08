@@ -53,8 +53,17 @@ class Prometheus:
             return pd.Series(dtype=float)
         return frame.iloc[:, 0]
 
-    def query(self, query: str) -> list[dict]:
-        return self._get("/api/v1/query", {"query": query}).get("result", [])
+    def query(self, query: str, at: float | None = None) -> list[dict]:
+        params = {"query": query}
+        if at is not None:
+            params["time"] = at
+        return self._get("/api/v1/query", params).get("result", [])
+
+    def query_value(self, query: str, at: float) -> float:
+        result = self.query(query, at)
+        if len(result) != 1:
+            raise PrometheusError(f"expected one instant value, got {len(result)}: {query}")
+        return _to_float(result[0]["value"][1])
 
 
 def _to_float(value: str) -> float:

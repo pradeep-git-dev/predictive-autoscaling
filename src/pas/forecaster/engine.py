@@ -38,6 +38,7 @@ class ForecastResult:
     history_minutes: int
     observed_minutes: int
     step_seconds: int = 60
+    observation_timestamp: float | None = None
 
     def as_dict(self) -> dict:
         count_unit = "minutes" if self.step_seconds == 60 else "samples"
@@ -51,6 +52,7 @@ class ForecastResult:
             f"history_{count_unit}": self.history_minutes,
             f"observed_{count_unit}": self.observed_minutes,
             "step_seconds": self.step_seconds,
+            "observation_timestamp": self.observation_timestamp,
             "forecast_ends_at": [
                 (self.trace_time + pd.Timedelta(seconds=(h + 1) * self.step_seconds)).isoformat()
                 for h in range(1, len(self.forecast) + 1)
@@ -72,6 +74,8 @@ class Engine:
     anchor: float | None = field(default=None)
     live_step_seconds: int = 60
     live_history_samples: int | None = None
+    fetch_observation_timestamp: Callable[[float], float] | None = None
+    max_observation_age_seconds: int = 45
 
     @property
     def window_start(self) -> pd.Timestamp | None:
@@ -127,6 +131,13 @@ class Engine:
         expects_live = self.warm_start is None or self._elapsed_minutes(now) > 0
         if expects_live and observed == 0:
             raise ValueError("no finite live observations available")
+        observation_timestamp = None
+        if self.fetch_observation_timestamp is not None:
+            # A range query timestamps its evaluations, not the underlying scrape.
+            end = (history.index[-1] - pd.Timestamp(0)).total_seconds() + self.live_step_seconds
+            observation_timestamp = self.fetch_observation_timestamp(end)
+            if not (now - self.max_observation_age_seconds <= observation_timestamp <= end):
+                raise ValueError("live source observation is stale or invalid")
         forecast = np.asarray(self.model.predict(history, self.horizon, quantile=self.quantile))
         if (forecast.shape != (self.horizon,) or not np.isfinite(forecast).all()
                 or (forecast < 0).any()):
@@ -143,6 +154,7 @@ class Engine:
             last_observed=float(finite.iloc[-1]) if observed and len(finite) else None,
             history_minutes=len(history),
             observed_minutes=observed,
+            observation_timestamp=observation_timestamp,
             step_seconds=self.live_step_seconds if self.warm_start is None else 60,
         )
 
