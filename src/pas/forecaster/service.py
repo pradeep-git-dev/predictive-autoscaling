@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ from pas.data.windows import load_window, window_series
 from pas.forecaster.engine import Engine, ForecastResult
 from pas.models import Oracle, SeasonalNaive, load_model
 from pas.models.base import Forecaster
+from pas.models.linear import LinearTrend
 from pas.prometheus import Prometheus
 
 log = logging.getLogger("pas.forecaster")
@@ -54,6 +56,23 @@ class Settings:
     quantile: float | None = None
     history_minutes: int = 4320
     max_stale_cycles: int = 2
+    live_step_seconds: int = 15
+    live_history_seconds: int = 180
+    live_horizon_seconds: int = 60
+
+    def __post_init__(self) -> None:
+        if self.model != "linear":
+            return
+        if not math.isfinite(self.interval_seconds) or self.interval_seconds <= 0:
+            raise ValueError("linear forecast interval must be positive and finite")
+        step = self.live_step_seconds
+        if (step < 5 or self.live_history_seconds < 3 * step
+                or self.live_horizon_seconds < step
+                or self.live_history_seconds % step or self.live_horizon_seconds % step):
+            raise ValueError("linear forecast history and horizon must be multiples of the step "
+                             "(step >= 5s, history >= 3 steps, horizon >= 1 step)")
+        if self.window_file or self.model_path or self.quantile is not None:
+            raise ValueError("linear uses live observations and supports point forecasts only")
 
     @property
     def observed_query(self) -> str:
@@ -78,10 +97,15 @@ class Settings:
             quantile=float(quantile) if quantile else None,
             history_minutes=int(env("PAS_HISTORY_MINUTES", "4320")),
             max_stale_cycles=int(env("PAS_MAX_STALE_CYCLES", "2")),
+            live_step_seconds=int(env("PAS_LIVE_STEP_SECONDS", "15")),
+            live_history_seconds=int(env("PAS_LIVE_HISTORY_SECONDS", "180")),
+            live_horizon_seconds=int(env("PAS_LIVE_HORIZON_SECONDS", "60")),
         )
 
 
 def build_model(settings: Settings, window: dict | None) -> Forecaster:
+    if settings.model == "linear":
+        return LinearTrend()
     if settings.model == "oracle":
         if window is None:
             raise ValueError("the oracle model needs PAS_WINDOW_FILE")
@@ -100,7 +124,7 @@ class Metrics:
         self.predicted = Gauge("pas_predicted_rps",
                                "Peak forecast RPS inside the lead window (drives KEDA)",
                                ["lane", "model"], registry=registry)
-        self.forecast = Gauge("pas_forecast_rps", "Forecast RPS per minute ahead",
+        self.forecast = Gauge("pas_forecast_rps", "Forecast RPS by step ahead",
                               ["lane", "model", "horizon"], registry=registry)
         self.observed = Gauge("pas_observed_rps", "Last observed RPS used as model input",
                               ["lane"], registry=registry)
@@ -142,11 +166,18 @@ class ForecasterService:
             self.failures += 1
             self.metrics.errors.labels(lane).inc()
             log.warning("forecast cycle failed (%d in a row): %s", self.failures, exc)
-            if self.failures > self.settings.max_stale_cycles and self._published:
+            live = self.settings.model == "linear"
+            expired = live or self.failures > self.settings.max_stale_cycles
+            if expired and self._published:
                 # Stop publishing so KEDA falls back to the CPU trigger instead of acting on
                 # a stale forecast.
                 self.metrics.predicted.remove(lane, self.model_label)
                 self._published = False
+                if live:
+                    for h in range(1, len(self.latest.forecast) + 1):
+                        self.metrics.forecast.remove(lane, self.model_label, str(h))
+                    self.metrics.observed.remove(lane)
+                    self.latest = None
                 log.error("forecast is stale; stopped publishing pas_predicted_rps")
             return None
         self.metrics.duration.labels(lane).observe(time.perf_counter() - t0)
@@ -169,11 +200,17 @@ def create_app(settings: Settings | None = None,
         window = load_window(settings.window_file) if settings.window_file else None
         prom = Prometheus(settings.prometheus_url)
         query = settings.observed_query
+        live = settings.model == "linear"
+        step = settings.live_step_seconds if live else 60
+        live_horizon = settings.live_horizon_seconds // step
         engine = Engine(
             model=build_model(settings, window),
             fetch=lambda start, end, step: prom.query_range_single(query, start, end, step),
-            horizon=settings.horizon,
-            lead=settings.lead,
+            horizon=live_horizon if live else settings.horizon,
+            lead=(1, live_horizon) if live else settings.lead,
+            live_step_seconds=step,
+            live_history_samples=settings.live_history_seconds // step if live else None,
+            ingest_delay_seconds=5 if live else 20,
             quantile=settings.quantile,
             history_minutes=settings.history_minutes,
             warm_start=window_series(window).iloc[:len(window["warm_start_rps"])]
