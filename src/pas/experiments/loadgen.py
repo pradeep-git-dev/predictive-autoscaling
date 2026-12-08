@@ -86,8 +86,8 @@ def start_k6(cfg: Config, *, namespace: str, run_id: str, script: str, env: dict
     name = f"k6-{run_id}".lower()[:52].rstrip("-")
     loadgen = cfg.root / "loadgen"
     manifests = [configmap("pas-k6-scripts", namespace,
-                           {"replay.js": loadgen / "replay.js",
-                            "capacity.js": loadgen / "capacity.js"})]
+                           {name: loadgen / name
+                            for name in ("replay.js", "capacity.js", "live.js")})]
     if window is not None:
         manifests.append(configmap(f"{name}-window", namespace, {"window.json": window}))
     run(["kubectl", "-n", namespace, "delete", "job", name, "--ignore-not-found"],

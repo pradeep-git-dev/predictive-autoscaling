@@ -252,6 +252,30 @@ def cmd_smoke(cfg: Config, args: argparse.Namespace) -> None:
     print("all checks passed: the control loop is wired up end to end")
 
 
+def cmd_live_load(cfg: Config, args: argparse.Namespace) -> None:
+    import math
+    import time
+
+    from pas.experiments.lanes import APP
+    from pas.experiments.loadgen import finish_k6, start_k6
+    from pas.kube import CommandError
+
+    if args.lane not in cfg.lanes:
+        raise ConfigError(f"unknown lane {args.lane!r}")
+    if (args.stage_seconds < 1 or not all(math.isfinite(rate) and rate >= 0 for rate in args.rates)
+            or not any(args.rates)):
+        raise ConfigError("live load needs positive stage duration and finite non-negative rates")
+    env = {"TARGET": f"http://{APP}.{args.lane}.svc",
+           "RATES": ",".join(map(str, args.rates)), "STAGE_SECONDS": str(args.stage_seconds)}
+    started = time.time()
+    run_id = time.strftime("live-%Y%m%d-%H%M%S") + f"-{time.time_ns() % 1_000_000_000:09d}"
+    job = start_k6(cfg, namespace=args.lane, run_id=run_id, script="live.js", env=env)
+    result = finish_k6(args.lane, job, started, len(args.rates) * args.stage_seconds + 180)
+    if not result.ok or not result.summary or not result.summary["requests"]:
+        raise CommandError(f"live load failed: kubectl -n {args.lane} logs job/{job}")
+    print(json.dumps(result.summary, indent=2))
+
+
 def cmd_capacity(cfg: Config, args: argparse.Namespace) -> None:
     from pas.experiments.measure import capacity_test
 
@@ -497,6 +521,11 @@ def build_parser() -> argparse.ArgumentParser:
     sm.add_argument("--step-seconds", type=int, default=10, help="seconds per trace minute")
     sm.add_argument("--work-units", type=int, default=2, help="CPU work per request (light)")
 
+    live = sub.add_parser("live-load", help="send staged HTTP traffic without replay")
+    live.add_argument("lane")
+    live.add_argument("--rates", type=float, nargs="+", required=True, help="stage targets in RPS")
+    live.add_argument("--stage-seconds", type=int, default=60)
+
     c = sub.add_parser("capacity", help="step-load test: per-pod RPS within the SLO")
     c.add_argument("--lane", default="lane-a")
     c.add_argument("--steps", type=float, nargs="+", help="RPS levels (default around current)")
@@ -537,7 +566,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 #: commands that act on the cluster; they first check the kubectl context points at it
 CLUSTER_COMMANDS = {"platform", "grafana", "prometheus", "lane", "smoke", "capacity", "lag",
-                    "demo"}
+                    "demo", "live-load"}
 
 
 def _needs_cluster(cfg: Config, args: argparse.Namespace) -> bool:
@@ -550,7 +579,7 @@ def _needs_cluster(cfg: Config, args: argparse.Namespace) -> bool:
 HANDLERS = {"data": cmd_data, "train": cmd_train, "backtest": cmd_backtest, "infra": cmd_infra,
             "build": cmd_build, "platform": cmd_platform, "grafana": cmd_forward,
             "prometheus": cmd_forward, "lane": cmd_lane, "smoke": cmd_smoke,
-            "capacity": cmd_capacity,
+            "capacity": cmd_capacity, "live-load": cmd_live_load,
             "lag": cmd_lag, "experiment": cmd_experiment, "analyze": cmd_analyze,
             "demo": cmd_demo}
 
