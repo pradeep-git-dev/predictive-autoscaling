@@ -31,3 +31,13 @@ Phase 1 acceptance requires a configurable short-horizon forecast from actual Pr
 `linear-live` in pas.yaml selects `LinearTrend` in src/pas/models/linear.py. It refits ordinary least squares with the existing NumPy dependency using recent Prometheus observations only. By default the preset uses 15-second samples, 180 seconds of history, a 60-second forecast, and a 15-second cycle. The Prometheus input is a trailing 1-minute request rate sampled every 15 seconds. A custom query can be supplied in the preset or through `PAS_QUERY`.
 
 The live forecast uses the existing peak-RPS policy across all future steps. The endpoint reports each step's interval-end timestamp and the service withdraws the live forecast on a failed cycle. A missing newest point or insufficient coverage fails inference. The replay clock and model presets still use minute buckets. Controller-side freshness and fallback during an outage are Phase 2 work.
+
+## Phase 2 scaling contract
+
+`linear-live-only` uses the forecast trigger alone. `linear-live` adds HPA CPU utilization at 50% of requests. Both use a 120-second forecast and default to 45-second limits for generation age and source-scrape age. Replay models retain their minute timebase and use the configurable forecast generation age (90 seconds by default); they can generate a valid forecast before load from warm history.
+
+The live service reads the underlying counter scrape timestamp and publishes `pas_source_observation_timestamp_seconds`. The default counter query selects the workload Service in its namespace. A custom live query needs a companion `observation_timestamp_query` returning the underlying source timestamp in epoch seconds. ScaledObject matches the demand and timestamps from the same scrape target and checks that its Pod is healthy, ready and non-terminating before taking the maximum across matching series.
+
+The external trigger uses an explicit `AverageValue` target of effective per-pod RPS. HPA divides total predicted RPS once, applies tolerance, and respects replica limits and stabilization. Missing metrics are errors and genuine zero demand is a numeric sample. On a forecast or Prometheus outage, predictive-only holds current capacity within bounds. Hybrid can still scale up on CPU when metrics-server works. HPA skips downscaling while a configured metric is unavailable.
+
+The local live presets use a per-preset capacity of 100 RPS per pod from a short single-pod test. With 20% headroom their target is 80 RPS per replica. The historical replay configuration retains the original 20 RPS capacity and 16 RPS target.
