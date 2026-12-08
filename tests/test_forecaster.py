@@ -7,6 +7,7 @@ from prometheus_client import generate_latest
 from pas.forecaster.engine import Engine
 from pas.forecaster.service import ForecasterService, Settings, create_app
 from pas.models import LastValue, SeasonalNaive
+from pas.prometheus import PrometheusError
 
 START = 1_800_000_000.0  # an arbitrary epoch, on a minute boundary
 assert START % 60 == 0
@@ -215,6 +216,7 @@ def test_experiment_mode_counts_finite_observations_and_rejects_missing_live_dat
 def test_live_linear_uses_subminute_prometheus_history_and_withdraws_on_gap(monkeypatch):
     now = START + 5
     latest_available = START
+    source_age = 0
 
     def query_range(self, query, start, end, step):
         assert query == "sum(live_rps)"
@@ -226,7 +228,15 @@ def test_live_linear_uses_subminute_prometheus_history_and_withdraws_on_gap(monk
         ).to_frame()
 
     monkeypatch.setattr("pas.prometheus.Prometheus.query_range", query_range)
-    settings = Settings(model="linear", query="sum(live_rps)", live_horizon_seconds=45)
+    def query_value(self, query, at):
+        assert query == "min(timestamp(live_counter))"
+        if source_age is None:
+            raise PrometheusError("Prometheus unavailable")
+        return at - source_age
+
+    monkeypatch.setattr("pas.prometheus.Prometheus.query_value", query_value)
+    settings = Settings(model="linear", query="sum(live_rps)", live_horizon_seconds=45,
+                        observation_timestamp_query="min(timestamp(live_counter))")
     app = create_app(settings)
     service = app.state.service
     client = TestClient(app)
@@ -249,6 +259,15 @@ def test_live_linear_uses_subminute_prometheus_history_and_withdraws_on_gap(monk
 
     latest_available += 15
     assert service.run_cycle(now + 15) is not None
+    source_age = 60  # Prometheus still evaluates a finite rate on a current query grid.
+    assert service.run_cycle(now + 15) is None
+    assert service.registry.get_sample_value(
+        "pas_source_observation_timestamp_seconds", {"lane": "default"}
+    ) == START + 15
+    source_age = None
+    assert service.run_cycle(now + 15) is None
+    source_age = 10
+    assert service.run_cycle(now + 15) is not None
 
 
 def test_live_linear_rejects_insufficient_or_invalid_input():
@@ -267,6 +286,8 @@ def test_live_linear_settings_reject_replay_and_incompatible_timing():
         Settings(model="linear", live_horizon_seconds=50)
     with pytest.raises(ValueError, match="live observations"):
         Settings(model="linear", window_file="replay.json")
+    with pytest.raises(ValueError, match="source observation timestamp"):
+        Settings(model="linear", query="sum(custom_rps)")
 
 
 def test_engine_rejects_invalid_forecast_outside_lead_window(monkeypatch):

@@ -1,8 +1,12 @@
 import json
+import shutil
+import subprocess
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 
 from pas.analysis.metrics import collect, compare, markdown_table, run_metrics
 from pas.experiments.lanes import lane_values
@@ -53,8 +57,48 @@ def test_lane_values_configure_live_linear_forecasting(project):
     assert forecast["model"] == "linear"
     assert forecast["liveStepSeconds"] == 15
     assert forecast["liveHistorySeconds"] == 180
-    assert forecast["liveHorizonSeconds"] == 60
+    assert forecast["liveHorizonSeconds"] == 120
     assert forecast["intervalSeconds"] == 15
+    assert forecast["maxForecastAgeSeconds"] == 45
+    assert values["scaler"]["hybrid"] is True
+    only = lane_values(project, "lane-a", "linear-live-only", images=IMAGES)
+    assert only["scaler"]["hybrid"] is False
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="Helm is required for chart rendering")
+@pytest.mark.parametrize("preset,trigger_types", [
+    ("linear-live-only", ["prometheus"]),
+    ("linear-live", ["cpu", "prometheus"]),
+    ("arima", ["cpu", "prometheus"]),
+])
+def test_rendered_prometheus_scaler_rejects_missing_and_stale_metrics(
+    project, preset, trigger_types,
+):
+    values = lane_values(project, "lane-a", preset, images=IMAGES)
+    chart = Path(__file__).resolve().parents[1] / "charts" / "workload"
+    rendered = subprocess.run(
+        ["helm", "template", "test", str(chart), "-n", "lane-a", "-f", "-"],
+        input=yaml.safe_dump(values), text=True, capture_output=True, check=True,
+    )
+    scaled = next(obj["spec"] for obj in yaml.safe_load_all(rendered.stdout)
+                  if obj and obj["kind"] == "ScaledObject")
+    assert scaled["minReplicaCount"] == 2
+    assert scaled["maxReplicaCount"] == 20
+    assert scaled["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]["scaleDown"] == {
+        "stabilizationWindowSeconds": 300,
+    }
+    assert [trigger["type"] for trigger in scaled["triggers"]] == trigger_types
+    prometheus = scaled["triggers"][-1]
+    assert prometheus["metricType"] == "AverageValue"
+    assert prometheus["metadata"]["threshold"] == ("80" if preset.startswith("linear") else "16")
+    assert prometheus["metadata"]["ignoreNullValues"] == "false"
+    query = prometheus["metadata"]["query"]
+    scope = 'namespace="lane-a",service="demo-api-forecaster",lane="lane-a"'
+    assert f"pas_predicted_rps{{{scope},model=" in query
+    assert f"pas_forecast_last_success_timestamp_seconds{{{scope}}}" in query
+    assert "kube_pod_deletion_timestamp" in query
+    assert ("pas_source_observation_timestamp_seconds" in query) == preset.startswith("linear")
+    assert "<= 45" in query if preset.startswith("linear") else "<= 90" in query
 
 
 def test_k6_job_runs_on_loadgen_pool_with_remote_write(project):
