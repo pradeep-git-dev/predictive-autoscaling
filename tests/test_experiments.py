@@ -47,6 +47,16 @@ def test_lane_values_for_each_mode(project):
         lane_values(project, "lane-z", "hpa-tuned", images=IMAGES)
 
 
+def test_lane_values_configure_live_linear_forecasting(project):
+    values = lane_values(project, "lane-a", "linear-live", images=IMAGES)
+    forecast = values["forecaster"]
+    assert forecast["model"] == "linear"
+    assert forecast["liveStepSeconds"] == 15
+    assert forecast["liveHistorySeconds"] == 180
+    assert forecast["liveHorizonSeconds"] == 60
+    assert forecast["intervalSeconds"] == 15
+
+
 def test_k6_job_runs_on_loadgen_pool_with_remote_write(project):
     job = k6_job(project, name="k6-x", namespace="lane-a", script="replay.js", run_id="x",
                  env={"TARGET": "http://demo-api.lane-a.svc"}, with_window=True)

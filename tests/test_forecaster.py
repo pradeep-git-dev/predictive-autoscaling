@@ -210,3 +210,68 @@ def test_experiment_mode_counts_finite_observations_and_rejects_missing_live_dat
     assert "pas_predicted_rps{" not in generate_latest(svc.registry).decode()
     assert svc.registry.get_sample_value(
         "pas_forecast_last_success_timestamp_seconds", {"lane": "lane-a"}) == initial_ts
+
+
+def test_live_linear_uses_subminute_prometheus_history_and_withdraws_on_gap(monkeypatch):
+    now = START + 5
+    latest_available = START
+
+    def query_range(self, query, start, end, step):
+        assert query == "sum(live_rps)"
+        assert step == 15 and end - start == 165
+        return pd.Series(
+            {pd.Timestamp(t, unit="s"): 30 + (t - START) / 15
+             for t in range(int(start), int(end) + 1, int(step))
+             if t <= latest_available and t != START - 30}, dtype=float
+        ).to_frame()
+
+    monkeypatch.setattr("pas.prometheus.Prometheus.query_range", query_range)
+    settings = Settings(model="linear", query="sum(live_rps)", live_horizon_seconds=45)
+    app = create_app(settings)
+    service = app.state.service
+    client = TestClient(app)
+    result = service.run_cycle(now)
+    assert result is not None
+    assert client.get("/readyz").status_code == 200
+    body = client.get("/forecast").json()
+    assert body["forecast_rps"] == [31.0, 32.0, 33.0]
+    assert body["observed_samples"] == 11
+    assert body["step_seconds"] == 15
+    assert body["forecast_ends_at"][-1] == pd.Timestamp(START + 45, unit="s").isoformat()
+    assert service.registry.get_sample_value(
+        "pas_predicted_rps", {"lane": "default", "model": "linear"}
+    ) == pytest.approx(33.0)
+
+    assert service.run_cycle(now + 15) is None
+    assert client.get("/readyz").status_code == 503
+    assert "pas_predicted_rps{" not in client.get("/metrics").text
+    assert "pas_forecast_rps{" not in client.get("/metrics").text
+
+    latest_available += 15
+    assert service.run_cycle(now + 15) is not None
+
+
+def test_live_linear_rejects_insufficient_or_invalid_input():
+    from pas.models.linear import LinearTrend
+
+    model = LinearTrend()
+    with pytest.raises(ValueError, match="insufficient"):
+        model.predict(pd.Series([np.nan, 1.0, 2.0]), 4)
+    with pytest.raises(ValueError, match="invalid"):
+        model.predict(pd.Series([1.0, np.inf, 2.0]), 4)
+    assert model.predict(pd.Series([10.0, 5.0, 0.0]), 2).tolist() == [0.0, 0.0]
+
+
+def test_live_linear_settings_reject_replay_and_incompatible_timing():
+    with pytest.raises(ValueError, match="multiples"):
+        Settings(model="linear", live_horizon_seconds=50)
+    with pytest.raises(ValueError, match="live observations"):
+        Settings(model="linear", window_file="replay.json")
+
+
+def test_engine_rejects_invalid_forecast_outside_lead_window(monkeypatch):
+    model = LastValue()
+    monkeypatch.setattr(model, "predict", lambda *args, **kwargs: [1.0, 2.0, float("nan")])
+    engine = Engine(model=model, fetch=prometheus_like({START: 42.0}), horizon=3, lead=(1, 2))
+    with pytest.raises(ValueError, match="invalid forecast vector"):
+        engine.step(START + 20)
