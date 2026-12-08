@@ -22,15 +22,15 @@ The chart divides predicted RPS by calibrated sustainable per-pod RPS after head
 
 ## PAS V2 target
 
-Keep FastAPI responsible for forecasts and policy and KEDA/HPA responsible for replica changes. Add recent-data linear regression for the live demo, then validate reactive fallback and replica behavior. Later phases add a streamlined k6/Grafana/Headlamp demo, optional LightGBM, independent workload configuration and reproducible benchmark reports. Keep research replay separate and retain useful optional models. The default demo must run locally and use real traffic and controller-driven scale-up and scale-down.
+Keep FastAPI responsible for forecasts and policy and KEDA/HPA responsible for replica changes. Add recent-data linear regression for the live demo, then validate reactive fallback and replica behavior. The guided k6/Grafana/Headlamp demo is implemented. Later phases cover optional LightGBM, independent workload configuration and reproducible benchmark reports. Keep research replay separate and retain useful optional models. The default demo must run locally and use real traffic and controller-driven scale-up and scale-down.
 
 Phase 1 acceptance requires a configurable short-horizon forecast from actual Prometheus history, safe handling of incomplete and invalid observations, preservation of replay, and targeted tests. Cluster validation depends on the local runtime.
 
-## Phase 1 live preset
+## Live forecast
 
-`linear-live` in pas.yaml selects `LinearTrend` in src/pas/models/linear.py. It refits ordinary least squares with the existing NumPy dependency using recent Prometheus observations only. By default the preset uses 15-second samples, 180 seconds of history, a 60-second forecast, and a 15-second cycle. The Prometheus input is a trailing 1-minute request rate sampled every 15 seconds. A custom query can be supplied in the preset or through `PAS_QUERY`.
+`linear-live` in pas.yaml selects `LinearTrend` in src/pas/models/linear.py. It refits ordinary least squares with the existing NumPy dependency using recent Prometheus observations only. By default the preset uses 15-second samples, 180 seconds of history, a 120-second forecast, and a 15-second cycle. The Prometheus input is a trailing 1-minute request rate sampled every 15 seconds. A custom query can be supplied in the preset or through `PAS_QUERY`.
 
-The live forecast uses the existing peak-RPS policy across all future steps. The endpoint reports each step's interval-end timestamp and the service withdraws the live forecast on a failed cycle. A missing newest point or insufficient coverage fails inference. The replay clock and model presets still use minute buckets. Controller-side freshness and fallback during an outage are Phase 2 work.
+The live forecast uses the existing peak-RPS policy across all future steps. The endpoint reports each step's interval-end timestamp and the service withdraws the live forecast on a failed cycle. A missing newest point or insufficient coverage fails inference. The replay clock and model presets still use minute buckets.
 
 ## Phase 2 scaling contract
 
@@ -41,3 +41,9 @@ The live service reads the underlying counter scrape timestamp and publishes `pa
 The external trigger uses an explicit `AverageValue` target of effective per-pod RPS. HPA divides total predicted RPS once, applies tolerance, and respects replica limits and stabilization. Missing metrics are errors and genuine zero demand is a numeric sample. On a forecast or Prometheus outage, predictive-only holds current capacity within bounds. Hybrid can still scale up on CPU when metrics-server works. HPA skips downscaling while a configured metric is unavailable.
 
 The local live presets use a per-preset capacity of 100 RPS per pod from a short single-pod test. With 20% headroom their target is 80 RPS per replica. The historical replay configuration retains the original 20 RPS capacity and 16 RPS target.
+
+## Guided live demo
+
+`src/pas/experiments/live.py` connects existing container and cluster startup, Helm deployment, Prometheus snapshots, and the k6 Job runner. The argparse entry points in `src/pas/cli.py` are `pas init`, `pas up`, `pas status`, `pas watch`, `pas dashboard`, `pas demo live`, `pas reset`, and `pas down`. The default is lane-b and forecast-only, with `--mode hybrid` for CPU fallback. The demo uses the normal 300-second stabilization setting. Reset stops only active guide-labeled Jobs and waits on HPA for the baseline.
+
+The `pas-overview` Grafana dashboard uses `charts/workload/templates/forecast-rules.yaml` to read the installed capacity threshold, replica limits, model/mode, horizon and eligible forecast. The KEDA trigger and recording rule share the same PromQL helper. Forecast peaks are graphed at issue evaluation, and the forecaster API retains interval-end timestamps for individual predictions. HPA metric availability comes from kube-state-metrics. Headlamp uses the existing local kubeconfig.

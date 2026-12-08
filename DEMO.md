@@ -1,76 +1,79 @@
-# Local runtime
+# Present PAS live
 
-Existing command sequence from CI and the runbook. The prior review verified Helm rendering and Python tests. The Phase 1 live forecast path was verified separately below. The full V2 scaling demonstration is pending.
+The guided demo uses real HTTP requests, the in-cluster Linear Regression forecaster, and KEDA/HPA. It defaults to forecast-only in `lane-b`. Forecast-driven scaling is verified. A proactive performance advantage over reactive scaling has yet to be established.
+
+## Prepare the environment
+
+Install Python 3.11 or newer, Docker, kind, kubectl, and Helm. Install Headlamp Desktop if you want the Kubernetes visual view. Start Docker before opening a terminal in the repository.
 
 ```sh
+python -m venv .venv
+source .venv/bin/activate
 python -m pip install -e '.[dev]'
-pas infra up
-pas platform install
-pas build --no-with-lstm
-pas doctor
-pas smoke
-kubectl --context kind-pas -n lane-a get pods -w
+pas init
+pas up --lane lane-b
 ```
 
-Grafana can be reached with `kubectl --context kind-pas -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80`. See docs/runbook.md for calibrated capacity, historical replay, and diagnostics. Headlamp, the live ramp, and an observed automatic scale-down are pending demonstration work.
+On Windows, activate the virtual environment with `.venv\Scripts\Activate.ps1` in PowerShell. `pas init` creates or starts kind, checks nodes and the monitoring APIs, and installs the platform if absent. `pas up` loads or builds missing images, deploys the lane, and waits for the minimum ready replicas and a valid forecast. Subsequent runs reuse the cluster and images. After changing application or forecaster code, explicitly rebuild the affected image before deployment.
 
-To stop the local cluster while preserving it, use `pas infra stop`. Inspect `pas infra --help` and the runbook before teardown. Use `pas doctor` and check the active kubectl context when diagnosing connectivity.
+Use `lane-b` for the demo. The commands below operate on that lane. `pas down` is a cluster-wide stop, so it pauses every lane while preserving cluster disks, images, and stored monitoring data.
 
-## Phase 1 live forecast check
+## Open the views
 
-Use the existing running local lane. The check runs the FastAPI service locally against actual demo-api and Prometheus services in kind.
+In a second terminal, run:
 
 ```sh
-kubectl --context kind-pas get nodes
-kubectl --context kind-pas -n lane-a port-forward svc/demo-api 18081:80
-kubectl --context kind-pas -n monitoring port-forward svc/kube-prometheus-stack-prometheus 19091:9090
+pas dashboard --lane lane-b
 ```
 
-Run the port-forwards in separate terminals. In another terminal, use the existing service CLI.
+Open the printed Grafana URL and sign in with the local admin credentials shown in that terminal. Leave the terminal open while you present. Use `--port 3001` if port 3000 is occupied. The dashboard opens with lane-b selected and refreshes every 10 seconds.
+
+In Headlamp Desktop, select **Home → kind-pas → Workloads → Deployments**. Set **Namespaces** to **lane-b** and deselect any other namespace. Open **demo-api** and show **Replicas** and **Pods**. Click a pod name to inspect its **Ready** condition. The deployment's **Events** section shows `ScalingReplicaSet` events. For HPA's reason for changing replicas, use `pas watch` or the HPA resource in Headlamp when shown by the cluster view.
+
+## Run the presentation
 
 ```sh
-pas serve --model linear --lane lane-a --prometheus http://127.0.0.1:19091 --interval 15
+pas status --lane lane-b
+pas demo live --lane lane-b
 ```
 
-Send actual traffic to `http://127.0.0.1:18081/work?units=2`. Inspect `http://127.0.0.1:8000/forecast` and `/metrics`. Check for `pas_predicted_rps{lane="lane-a",model="linear"}` and use `forecast_ends_at` to match predictions to later observations. If `/readyz` returns 503, inspect the forecaster logs and query `sum(rate(demo_requests_received_total{namespace="lane-a"}[1m]))` in Prometheus. Allow Prometheus to collect a full observation window after a long cluster stop.
+The demo pauses in an interactive terminal before generating load. Press Enter after showing the two initial pods. Use `--yes` for an unattended run. Use `--mode hybrid` to add CPU-based scaling, or leave the default forecast-only mode selected to isolate the effect of the ML forecast.
 
-The existing Helm deployment path accepts `pas lane deploy lane-a --scaler linear-live` after a forecaster image rebuild. The live check uses the existing deployment and leaves its scaler configuration in place. Controller-driven scale-up and scale-down with this preset are subsequent validation work.
+1. **Initial state.** Show two ready `demo-api` pods and the current RPS, forecast age, and 120-second horizon in the terminal or Grafana.
+2. **Ramp.** Explain that k6 makes real HTTP requests and the model fits a linear trend to the last 180 seconds of Prometheus data. The default arrival profile starts at 10 RPS, ramps to 230 RPS, holds, then ramps back to 10 RPS.
+3. **Scaling.** Point to the forecast peak and required-replica estimate at the live target of 80 RPS per pod. Show HPA increasing desired replicas and Headlamp showing new pods as they warm up and become Ready.
+4. **Recovery.** Show traffic falling and the forecast subsiding. The normal profile waits through the configured 300-second scale-down stabilization. HPA eventually returns to two ready pods. The terminal prints the observed initial, peak, and final replica counts and the k6 result.
 
-## Phase 2 local validation
+The load lasts five minutes by default. Stabilization and readiness bring a complete run to roughly ten minutes after initialization. The Grafana forecast line uses the time the forecast was evaluated for scaling. Individual future interval-end times are available from the forecaster's `/forecast` endpoint. Use Headlamp or `pas watch --lane lane-b` to follow Kubernetes while the demo runs.
 
-Use an unused lane. The example uses lane-b on the existing kind cluster and keeps lane-a untouched. Commands below assume PAS is installed in the active Python environment.
+## Reset, repeat, and stop
 
 ```sh
-pas build --only forecaster --no-with-lstm --tag pas-v2-phase2
-pas capacity --lane lane-b --steps 15 20 25 35 50 75 100 --step-seconds 15 --settle-seconds 5
-pas lane deploy lane-b --scaler off --startup-delay 0
-pas lane deploy lane-b --scaler linear-live-only
-kubectl --context kind-pas -n lane-b rollout status deployment/demo-api --timeout=180s
-kubectl --context kind-pas -n lane-b rollout status deployment/demo-api-forecaster --timeout=180s
-pas live-load lane-b --rates 10 10 230 230 10 --stage-seconds 60
+pas reset --lane lane-b
+pas demo live --lane lane-b --yes
+pas down
 ```
 
-The capacity test temporarily uses a one-pod static lane for calibration. During the live ramp HPA owns replicas. Watch with `kubectl --context kind-pas -n lane-b get deploy,pods,hpa,scaledobject -w`. For a new ServiceMonitor allow up to two minutes for Prometheus config reload and discovery. A healthy idle forecast should be a numeric zero or low RPS. If the HPA target is unknown, inspect lane-b Prometheus targets and forecaster logs before starting the ramp.
+`pas reset` stops active Jobs marked as guided demos in the selected namespace and waits for HPA to restore the minimum with fresh metrics. It retains completed Job logs and leaves replay or independent k6 Jobs in place. Ctrl+C during the ramp attempts to stop only the Job that invocation started. Ctrl+C during stabilization leaves HPA running. Restart the environment with `pas up --lane lane-b`.
 
-Switch to hybrid with `pas lane deploy lane-b --scaler linear-live`. With low traffic and valid metrics, allow the five-minute scale-down stabilization window to elapse before expecting a return to two replicas.
+## Troubleshooting
 
-### Fault checks on the isolated lane
+| Symptom | What to check |
+| --- | --- |
+| Docker is unavailable | Start Docker and rerun `pas init`. |
+| PAS reports a context mismatch | Select `kind-pas` with `kubectl config use-context kind-pas`. |
+| Forecast or actual RPS is unavailable | Run `pas status --lane lane-b`. New ServiceMonitors can take up to two minutes to appear. Inspect `kubectl -n lane-b logs deploy/demo-api-forecaster --tail=30` if it persists. |
+| Namespace has an active k6 Job | Let replay or independent load finish. Use `pas reset` for active guided load. |
+| Helm reports a trigger conflict after manual fault injection | Restore Helm ownership for the affected namespace before rerunning. Ordinary mode changes use Helm and do not need a manual edit to the ScaledObject. |
+| Replica count remains high after traffic ends | Look for a fresh forecast and HPA metric status in `pas watch`. The five-minute scale-down stabilization delays reductions. |
+| Grafana port is busy | Run `pas dashboard --lane lane-b --port 3001`, or stop the previous forward with Ctrl+C. |
 
-After forecast-only has scaled up, interrupt only its Prometheus connection and watch for `FailedGetExternalMetric`. Restore the connection and watch for `ValidMetricFound`.
+Historical replay remains available through `pas demo start` and `pas demo stop`. Select each replay lane in its own Grafana tab when comparing them.
+
+## Verified local results
+
+The default profile went from **2 → 6 → 2 ready pods** in about 11 minutes. It completed 29,364 HTTP requests with zero HTTP errors and 35 dropped iterations. After reset, a shorter repeat went from **2 → 5 → 2 ready pods** in about nine minutes, with 23,199 requests and zero HTTP errors or dropped iterations. Both runs used the same normal stabilization policy.
 
 ```sh
-kubectl --context kind-pas -n lane-b set env deployment/demo-api-forecaster PAS_PROMETHEUS_URL=http://127.0.0.1:1
-kubectl --context kind-pas -n lane-b describe hpa keda-hpa-demo-api
-kubectl --context kind-pas -n lane-b set env deployment/demo-api-forecaster PAS_PROMETHEUS_URL=http://kube-prometheus-stack-prometheus.monitoring.svc:9090
+pas demo live --lane lane-b --yes --rates 10 100 230 230 10 --stage-seconds 40
 ```
-
-With the hybrid preset, the second trigger is Prometheus. The following check starts from six ready replicas, which is where the forecast-only validation left the lane. Run it only on isolated local kind. After confirming the forecast metric is unavailable, drive CPU utilization with the calibrated workload and restore the endpoint before checking scale-down.
-
-```sh
-pas lane deploy lane-b --scaler linear-live
-kubectl --context kind-pas -n lane-b patch scaledobject/demo-api --type=json -p '[{"op":"replace","path":"/spec/triggers/1/metadata/serverAddress","value":"http://127.0.0.1:1"}]'
-pas live-load lane-b --rates 10 570 570 10 --stage-seconds 35
-kubectl --context kind-pas -n lane-b patch scaledobject/demo-api --type=json -p '[{"op":"replace","path":"/spec/triggers/1/metadata/serverAddress","value":"http://kube-prometheus-stack-prometheus.monitoring.svc:9090"}]'
-```
-
-Observed on kind: forecast-only went from two to six ready replicas. During the hybrid connectivity fault, CPU raised six to nine ready replicas, and low demand did not cause a downscale while the external metric was unavailable. After reconnection the HPA started downscaling at five minutes and returned to two ready replicas about half a minute later.

@@ -17,7 +17,20 @@ The system:
 5. Uses KEDA to connect Prometheus metrics to Kubernetes autoscaling.
 6. Uses HPA to adjust the number of application replicas.
 
-The project combines predictive scaling with CPU-based scaling in a hybrid configuration.
+The live demo defaults to forecast-only scaling and also supports a hybrid mode with CPU-based fallback. The in-cluster Linear Regression forecaster uses a 180-second observation window and a 120-second forecast horizon.
+
+## Guided local demo
+
+With Docker running and kind, kubectl, and Helm installed, use an activated Python environment:
+
+```sh
+python -m pip install -e '.[dev]'
+pas demo live --lane lane-b
+```
+
+In another terminal, run `pas dashboard --lane lane-b` for the Grafana URL and Headlamp navigation. The demo pauses before starting traffic, then displays actual RPS, forecast peaks, pod readiness, and HPA changes through scale-down. Use `--yes` for unattended execution or `--mode hybrid` for CPU fallback. See [DEMO.md](DEMO.md) for setup, the presentation script, and reset steps.
+
+Phase 2 kind validation observed forecast-only scaling from two to six ready replicas, hybrid CPU fallback from six to nine during a forecast outage, and automatic scale-down to two after recovery. A proactive performance advantage over reactive scaling has yet to be established.
 
 ## Architecture
 
@@ -61,7 +74,7 @@ The project combines predictive scaling with CPU-based scaling in a hybrid confi
 |---|---|---|
 | Application | Go | Demo API workload |
 | Forecasting | Python | Predict future request demand |
-| Forecasting model | Naive baseline | Generate request-rate predictions |
+| Forecasting model | Linear Regression for live traffic, seasonal naive and other models for replay | Generate request-rate predictions |
 | Containerization | Docker | Package application components |
 | Kubernetes | kind | Local Kubernetes cluster |
 | Autoscaling | KEDA + HPA | Scale application replicas |
@@ -76,7 +89,7 @@ The project combines predictive scaling with CPU-based scaling in a hybrid confi
 
 ### 1. Traffic Generation
 
-k6 generates HTTP traffic against the demo API. The traffic replay simulates workload demand and produces metrics that can be used to evaluate the autoscaling system.
+k6 sends HTTP requests to the demo API. The guided live workload ramps arrival rates directly. Historical replay uses trace windows for controlled experiments.
 
 ### 2. Metrics Collection
 
@@ -93,12 +106,12 @@ The monitoring stack includes:
 
 The Python forecasting service analyzes available request history and generates future request-rate predictions.
 
-The current implementation uses a naive forecasting baseline.
+Live mode fits a linear regression to recent Prometheus observations. Replay supports a seasonal-naive baseline and additional forecasting models.
 
 The service exposes its prediction through the Prometheus metric:
 
 ```promql
-pas_predicted_rps{lane="lane-a"}
+pas_predicted_rps{lane="lane-b",model="linear"}
 ```
 
 The forecasting API also provides:
@@ -113,10 +126,10 @@ KEDA monitors the Prometheus metric and makes it available to Kubernetes HPA as 
 The current configuration uses:
 
 - Prometheus-based predicted request demand
-- CPU utilization as an additional scaling signal
+- CPU utilization as an additional scaling signal in hybrid mode
 - Minimum replicas: 2
 - Maximum replicas: 20
-- KEDA polling interval: 15 seconds
+- Live KEDA target: 80 RPS per replica after headroom
 - Scale-down stabilization window: 300 seconds
 
 ### 5. Kubernetes Scaling
@@ -195,7 +208,7 @@ http://localhost:9091
 Example query:
 
 ```promql
-max(pas_predicted_rps{lane="lane-a"})
+max(pas_predicted_rps{lane="lane-b",model="linear"})
 ```
 
 This query displays the predicted request rate for the application lane.
@@ -270,10 +283,10 @@ This confirms that the Kubernetes autoscaling control loop operated successfully
 
 ## Current Limitations
 
-- The current forecasting implementation uses a naive baseline model rather than an advanced machine learning model.
+- The live model uses linear regression, which can lag abrupt ramps or overpredict as a burst levels off.
 - The environment is designed for local Kubernetes experimentation using kind.
 - Scaling decisions depend on the configured metrics, thresholds, and HPA policies.
-- The current implementation demonstrates a working prototype, not a production-grade autoscaling platform.
+- Operational validation covers a local kind cluster and controlled traffic patterns.
 
 ## Future Improvements
 

@@ -1,6 +1,6 @@
 # Progress
 
-Phase 2 implementation and local kind validation are complete. Phase 3 has not started. Baseline working tree was clean on main before creating the local pas-v2 branch.
+Phase 2 implementation and local kind validation are complete. Phase 3 implementation and local kind validation are complete. Baseline working tree was clean on main before creating the local pas-v2 branch.
 
 ## Prior audit
 
@@ -34,4 +34,18 @@ Phase 2 implementation and local kind validation are complete. Phase 3 has not s
 
 - Final full Python run: 74 passed, one optional LSTM skip and one Starlette TestClient deprecation warning. Ruff, Helm lint/rendering and git diff checks passed. Kind validation exercised local limits 2–20 without saturating the 20-replica ceiling. No cloud validation.
 - Baseline commit was `d7be739` on local `pas-v2`. Lane-b is left healthy in hybrid mode at two ready replicas. Lane-a was not modified.
-- Next task for Phase 3, once authorized: chain the verified lane deployment and staged load commands into the guided live demo, then verify Grafana and Headlamp against the same workload.
+
+## Phase 3 implementation and validation
+
+- Implemented guided CLI orchestration, preflight, image reuse, bounded baseline/traffic observation, owned-job interruption/reset, and non-destructive kind stop. The default forecast-only mode uses the unchanged Phase 2 scaling settings.
+- The initial Helm upgrade found a kubectl-patch field ownership conflict from Phase 2 fault injection. Reclaimed Helm ownership of only the lane-b ScaledObject and verified the rendered trigger was unchanged before installing the dashboard's recording rule. No change to lane-a.
+- Verified Headlamp Desktop on kind-pas with lane-b, the deployment's desired and ready counts during startup (six desired, three ready), individual pod readiness, and ScalingReplicaSet events.
+- Executed all 25 dashboard queries through the installed Grafana dashboard's Prometheus datasource. During the first ramp, a sampled point showed 156.0 actual RPS, 455.3 predicted RPS, an 80 RPS per-pod target and a six-replica forecast requirement. The forecast-only CPU-fallback panel and empty error series were correctly absent.
+- The first guided ramp started at two ready pods, reached six ready pods, and sent 29,364 completed HTTP requests with zero HTTP errors, 35 dropped iterations and 118.28 ms client P95.
+- First guided run completed at two ready replicas after HPA reduced from six to four, three, then two. Reset returned two ready replicas without deleting completed Jobs. The second guided run started from the same two pods, with a shorter 200-second configurable load profile and unchanged stabilization.
+- Verified the real `pas status`, `pas watch` and `pas dashboard` commands. Dashboard returned the scoped Grafana URL, and an occupied port was rejected with an actionable error. Headlamp also showed the two-ready baseline. Grafana reliability queries against recorded Phase 2 outage data showed external metric unavailable and CPU fallback active.
+- Final full Python suite: 85 passed, one optional LSTM skip and one Starlette deprecation warning. Ruff, Helm lint/rendering and git diff checks passed.
+
+- The second guided run used `--rates 10 100 230 230 10 --stage-seconds 40` and observed 2 → 5 → 2 ready pods. It completed 23,199 HTTP requests with zero errors or drops and 5.34 ms client P95. The independent Watch command confirmed the final baseline and reported the current scale-down event. A subsequent `pas up --lane lane-b` reused the existing cluster and both images and reached two ready replicas.
+- Changes are in src/pas/cli.py, src/pas/experiments/{live,loadgen}.py, src/pas/{infra,kube}.py, the workload Helm templates, k8s/monitoring/dashboards/predictive-autoscaling.json, tests/{test_live,test_experiments}.py and the project documentation. Phase 3 started from `e590e49`. At the end of live validation, lane-b was healthy in forecast-only mode and lane-a workloads were left alone.
+- First-time platform installation and stopping the entire local cluster were not exercised during live validation. Tests verify that `pas down` delegates to a non-destructive stop. Phase 4 starts by adding an optional advanced forecaster behind the existing model interface and comparing it with the linear baseline.
