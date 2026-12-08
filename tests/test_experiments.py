@@ -80,8 +80,8 @@ def test_rendered_prometheus_scaler_rejects_missing_and_stale_metrics(
         ["helm", "template", "test", str(chart), "-n", "lane-a", "-f", "-"],
         input=yaml.safe_dump(values), text=True, capture_output=True, check=True,
     )
-    scaled = next(obj["spec"] for obj in yaml.safe_load_all(rendered.stdout)
-                  if obj and obj["kind"] == "ScaledObject")
+    manifests = {obj["kind"]: obj for obj in yaml.safe_load_all(rendered.stdout) if obj}
+    scaled = manifests["ScaledObject"]["spec"]
     assert scaled["minReplicaCount"] == 2
     assert scaled["maxReplicaCount"] == 20
     assert scaled["advanced"]["horizontalPodAutoscalerConfig"]["behavior"]["scaleDown"] == {
@@ -93,6 +93,12 @@ def test_rendered_prometheus_scaler_rejects_missing_and_stale_metrics(
     assert prometheus["metadata"]["threshold"] == ("80" if preset.startswith("linear") else "16")
     assert prometheus["metadata"]["ignoreNullValues"] == "false"
     query = prometheus["metadata"]["query"]
+    rules = manifests["PrometheusRule"]["spec"]["groups"][0]["rules"]
+    recorded = {rule["record"]: rule for rule in rules}
+    assert recorded["pas_scaler_valid_forecast_rps"]["expr"] == query
+    assert recorded["pas_scaler_threshold_rps"]["expr"] == (
+        f'vector({prometheus["metadata"]["threshold"]})'
+    )
     scope = 'namespace="lane-a",service="demo-api-forecaster",lane="lane-a"'
     assert f"pas_predicted_rps{{{scope},model=" in query
     assert f"pas_forecast_last_success_timestamp_seconds{{{scope}}}" in query

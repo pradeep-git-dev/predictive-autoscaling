@@ -32,3 +32,26 @@ capabilities:
 seccompProfile:
   type: RuntimeDefault
 {{- end }}
+
+{{/* Same freshness and targeting rules for KEDA and the dashboard. */}}
+{{- define "workload.forecastQuery" -}}
+{{- $scope := printf "namespace=%q,service=%q" .Release.Namespace (include "workload.forecasterName" .) }}
+{{- $lane := printf "%s,lane=%q" $scope .Release.Namespace -}}
+max(
+  pas_predicted_rps{ {{- $lane }},model={{ .Values.forecaster.model | quote }}}
+  and ignoring(model)
+    (time() - pas_forecast_last_success_timestamp_seconds{ {{- $lane }}}
+      <= {{ .Values.forecaster.maxForecastAgeSeconds }})
+  and on(namespace,service,pod,instance,job,endpoint) (up{ {{- $scope }}} == 1)
+  and on(namespace,pod) (
+    (kube_pod_status_ready{namespace={{ .Release.Namespace | quote }},condition="true"} == 1)
+    unless on(namespace,pod)
+      kube_pod_deletion_timestamp{namespace={{ .Release.Namespace | quote }}}
+  )
+{{- if eq .Values.forecaster.model "linear" }}
+  and ignoring(model)
+    (time() - pas_source_observation_timestamp_seconds{ {{- $lane }}}
+      <= {{ .Values.forecaster.maxObservationAgeSeconds }})
+{{- end }}
+)
+{{- end -}}

@@ -60,4 +60,5 @@ forecaster:
 
 serviceMonitor:
   enabled: true
+  ruleRelease: kube-prometheus-stack
   interval: 15s

@@ -6,10 +6,10 @@
   ],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "10s",
   "time": {
-    "from": "now-1h",
+    "from": "now-15m",
     "to": "now"
   },
   "templating": {
@@ -28,350 +28,789 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "multi": true,
-        "includeAll": true,
+        "multi": false,
+        "includeAll": false,
         "query": {
           "query": "label_values(demo_requests_received_total, namespace)",
           "refId": "lane"
         },
-        "refresh": 2
-      },
-      {
-        "name": "per_pod_rps",
-        "label": "Per-pod RPS",
-        "type": "textbox",
-        "query": "20",
+        "refresh": 2,
         "current": {
-          "value": "20",
-          "text": "20"
-        }
-      },
-      {
-        "name": "slo_p95_ms",
-        "label": "SLO p95 (ms)",
-        "type": "textbox",
-        "query": "300",
-        "current": {
-          "value": "300",
-          "text": "300"
+          "text": "lane-b",
+          "value": "lane-b"
         }
       }
     ]
   },
   "panels": [
     {
-      "type": "timeseries",
-      "title": "Offered load vs forecast (RPS)",
-      "description": "Offered RPS counted on arrival at demo-api, and the forecaster's output that drives KEDA.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
+      "id": 1,
+      "title": "Overview",
+      "type": "row",
+      "collapsed": false,
       "gridPos": {
         "x": 0,
         "y": 0,
         "w": 24,
-        "h": 8
+        "h": 1
       },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "title": "Actual",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
+      "description": "Arrival rate at the work endpoint, trailing one minute.",
       "fieldConfig": {
         "defaults": {
           "unit": "reqps",
-          "custom": {
-            "lineWidth": 2,
-            "fillOpacity": 0
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
           }
         },
         "overrides": []
       },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "mean",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (namespace) (rate(demo_requests_received_total{namespace=~\"$lane\"}[1m]))",
-          "legendFormat": "{{namespace}} offered",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "max by (lane) (pas_predicted_rps{lane=~\"$lane\"})",
-          "legendFormat": "{{lane}} predicted (lead window)",
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "max by (lane) (pas_forecast_rps{lane=~\"$lane\", horizon=\"1\"})",
-          "legendFormat": "{{lane}} forecast t+1",
-          "refId": "C"
+          "expr": "sum by(namespace) (rate(demo_requests_received_total{namespace=\"$lane\",service=\"demo-api\",handler=\"work\"}[1m]))",
+          "legendFormat": "Actual",
+          "instant": true,
+          "range": false
         }
       ],
-      "id": 1
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      }
     },
     {
-      "type": "timeseries",
-      "title": "Ready vs required replicas",
-      "description": "Required = ceil(offered RPS / per-pod capacity). Ready below required means under-provisioned.",
+      "id": 3,
+      "title": "Predicted peak",
+      "type": "stat",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 0,
-        "y": 8,
-        "w": 12,
-        "h": 8
+        "x": 4,
+        "y": 1,
+        "w": 4,
+        "h": 4
       },
+      "description": "Fresh forecast value eligible for KEDA.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "pas_scaler_valid_forecast_rps{namespace=\"$lane\",deployment=\"demo-api\"}",
+          "legendFormat": "Predicted peak",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 4,
+      "title": "Ready",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
+      "description": "Kubernetes Ready replicas.",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "custom": {
-            "lineWidth": 2,
-            "fillOpacity": 0
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
           }
         },
         "overrides": []
       },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "mean",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (namespace) (kube_deployment_status_replicas_ready{namespace=~\"$lane\", deployment=\"demo-api\"})",
-          "legendFormat": "{{namespace}} ready",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "max by (namespace) (kube_deployment_spec_replicas{namespace=~\"$lane\", deployment=\"demo-api\"})",
-          "legendFormat": "{{namespace}} desired",
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "ceil(sum by (namespace) (rate(demo_requests_received_total{namespace=~\"$lane\"}[1m])) / $per_pod_rps)",
-          "legendFormat": "{{namespace}} required",
-          "refId": "C"
+          "expr": "max by(namespace,deployment) (kube_deployment_status_replicas_ready{namespace=\"$lane\",deployment=\"demo-api\"})",
+          "legendFormat": "Ready",
+          "instant": true,
+          "range": false
         }
       ],
-      "id": 2
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      }
     },
     {
-      "type": "timeseries",
-      "title": "p95 latency",
-      "description": "Client-side (k6) latency is the primary measure; server-side excludes queueing before the handler.",
+      "id": 5,
+      "title": "Desired",
+      "type": "stat",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "x": 12,
-        "y": 8,
-        "w": 12,
-        "h": 8
+        "y": 1,
+        "w": 4,
+        "h": 4
       },
+      "description": "Replica count requested on the Deployment.",
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
-          "custom": {
-            "lineWidth": 2,
-            "fillOpacity": 0
+          "unit": "short",
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
           }
         },
         "overrides": []
       },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "mean",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by(namespace,deployment) (kube_deployment_spec_replicas{namespace=\"$lane\",deployment=\"demo-api\"})",
+          "legendFormat": "Desired",
+          "instant": true,
+          "range": false
         }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 6,
+      "title": "Model and mode",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 1,
+        "w": 8,
+        "h": 4
+      },
+      "description": "Model and scaling mode from the installed predictive preset.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
       },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, namespace) (rate(demo_http_request_duration_seconds_bucket{namespace=~\"$lane\"}[1m])))",
-          "legendFormat": "{{namespace}} server p95",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "max by (lane) (k6_http_req_duration_p95{lane=~\"$lane\", status=\"200\"})",
-          "legendFormat": "{{lane}} client p95 (k6)",
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "vector($slo_p95_ms / 1000)",
-          "legendFormat": "SLO",
-          "refId": "C"
+          "expr": "pas_scaler_threshold_rps{namespace=\"$lane\",deployment=\"demo-api\"}",
+          "legendFormat": "{{model}} \u00b7 {{scaling_mode}}",
+          "instant": true,
+          "range": false
         }
       ],
-      "id": 3
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "name"
+      }
     },
     {
+      "id": 7,
+      "title": "Traffic and prediction",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 8,
+      "title": "Arrivals and forecast issues",
       "type": "timeseries",
-      "title": "Error rate (k6)",
-      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "x": 0,
-        "y": 16,
-        "w": 12,
+        "y": 6,
+        "w": 18,
         "h": 8
       },
+      "description": "Forecast peaks are shown at evaluation time. Each peak is the maximum across a future lead window, so the series does not represent demand at any particular future timestamp. The forecaster API provides an interval-end time for every predicted step.",
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit",
+          "unit": "reqps",
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
           "custom": {
+            "spanNulls": false,
             "lineWidth": 2,
-            "fillOpacity": 0
+            "fillOpacity": 8,
+            "drawStyle": "line",
+            "showPoints": "never"
           }
         },
         "overrides": []
       },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "mean",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum by (lane) (rate(k6_http_reqs_total{lane=~\"$lane\", status!~\"2..\"}[1m])) or sum by (lane) (rate(k6_http_reqs_total{lane=~\"$lane\"}[1m])) * 0) / sum by (lane) (rate(k6_http_reqs_total{lane=~\"$lane\"}[1m]))",
-          "legendFormat": "{{lane}} non-2xx or failed",
-          "refId": "A"
+          "expr": "sum by(namespace) (rate(demo_requests_received_total{namespace=\"$lane\",service=\"demo-api\",handler=\"work\"}[1m]))",
+          "legendFormat": "Actual arrivals",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "pas_scaler_valid_forecast_rps{namespace=\"$lane\",deployment=\"demo-api\"}",
+          "legendFormat": "Issued forecast peak",
+          "instant": false,
+          "range": true
         }
       ],
-      "id": 4
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
     },
     {
+      "id": 9,
+      "title": "Forecast horizon",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 6,
+        "w": 6,
+        "h": 4
+      },
+      "description": "Time covered by the model's future steps, measured from its last observation interval.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "pas_dashboard_forecast_horizon_seconds{namespace=\"$lane\",deployment=\"demo-api\"}",
+          "legendFormat": "Horizon",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 10,
+      "title": "Forecast validity",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 10,
+        "w": 6,
+        "h": 4
+      },
+      "description": "Valid means the same freshness and readiness filters used by KEDA returned a forecast.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Unavailable",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "Valid",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "((pas_scaler_valid_forecast_rps{namespace=\"$lane\",deployment=\"demo-api\"} * 0 + 1) or on(namespace,deployment) (pas_scaler_threshold_rps{namespace=\"$lane\",deployment=\"demo-api\"} * 0))",
+          "legendFormat": "Fresh and eligible",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 11,
+      "title": "Kubernetes scaling",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 12,
+      "title": "Replica changes",
       "type": "timeseries",
-      "title": "CPU utilisation of requests",
-      "description": "What the reactive HPA sees.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 12,
+        "h": 8
+      },
+      "description": "Forecast requirement is ceiling(eligible forecast \u00f7 effective per-pod threshold), clamped to the preset limits. HPA may differ because it applies tolerance, stabilization, and CPU in hybrid.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "custom": {
+            "spanNulls": false,
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "drawStyle": "line",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by(namespace,deployment) (kube_deployment_status_replicas_ready{namespace=\"$lane\",deployment=\"demo-api\"})",
+          "legendFormat": "Ready",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by(namespace,deployment) (kube_deployment_spec_replicas{namespace=\"$lane\",deployment=\"demo-api\"})",
+          "legendFormat": "Deployment desired",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by(namespace) (kube_horizontalpodautoscaler_status_desired_replicas{namespace=\"$lane\",horizontalpodautoscaler=\"keda-hpa-demo-api\"})",
+          "legendFormat": "HPA desired",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "clamp(ceil(pas_scaler_valid_forecast_rps{namespace=\"$lane\",deployment=\"demo-api\"} / on(namespace,deployment) pas_scaler_threshold_rps{namespace=\"$lane\",deployment=\"demo-api\"}), scalar(pas_scaler_min_replicas{namespace=\"$lane\",deployment=\"demo-api\"}), scalar(pas_scaler_max_replicas{namespace=\"$lane\",deployment=\"demo-api\"}))",
+          "legendFormat": "Forecast requirement",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "title": "Effective capacity per pod",
+      "type": "stat",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "x": 12,
-        "y": 16,
-        "w": 12,
+        "y": 15,
+        "w": 4,
         "h": 8
       },
+      "description": "The installed preset's KEDA target after headroom.",
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit",
-          "custom": {
-            "lineWidth": 2,
-            "fillOpacity": 0
+          "unit": "reqps",
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
           }
         },
         "overrides": []
       },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "mean",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (namespace) (rate(container_cpu_usage_seconds_total{namespace=~\"$lane\", container=\"demo-api\"}[1m])) / sum by (namespace) (kube_pod_container_resource_requests{namespace=~\"$lane\", container=\"demo-api\", resource=\"cpu\"})",
-          "legendFormat": "{{namespace}}",
-          "refId": "A"
+          "expr": "pas_scaler_threshold_rps{namespace=\"$lane\",deployment=\"demo-api\"}",
+          "legendFormat": "Live target",
+          "instant": true,
+          "range": false
         }
       ],
-      "id": 5
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      }
     },
     {
-      "type": "stat",
-      "title": "Forecast age",
-      "description": "Seconds since the last successful forecast. Above ~90 s the forecast is treated as stale.",
+      "id": 14,
+      "title": "CPU and memory",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 15,
+        "w": 8,
+        "h": 8
+      },
+      "description": "CPU usage as a share of requests; memory working set as a share of container memory limits.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "custom": {
+            "spanNulls": false,
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "drawStyle": "line",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by(namespace) (rate(container_cpu_usage_seconds_total{namespace=\"$lane\",container=\"demo-api\"}[1m])) / sum by(namespace) (kube_pod_container_resource_requests{namespace=\"$lane\",container=\"demo-api\",resource=\"cpu\"})",
+          "legendFormat": "CPU / requests",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by(namespace) (container_memory_working_set_bytes{namespace=\"$lane\",container=\"demo-api\"}) / sum by(namespace) (kube_pod_container_resource_limits{namespace=\"$lane\",container=\"demo-api\",resource=\"memory\"})",
+          "legendFormat": "Memory / limits",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 15,
+      "title": "Application performance",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 16,
+      "title": "Server P95 latency",
+      "type": "timeseries",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -380,57 +819,60 @@
         "x": 0,
         "y": 24,
         "w": 6,
-        "h": 4
+        "h": 7
       },
+      "description": "95th percentile across requests served by the work endpoint.",
       "fieldConfig": {
         "defaults": {
           "unit": "s",
+          "noValue": "Unavailable",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "blue",
                 "value": null
-              },
-              {
-                "color": "orange",
-                "value": 60
-              },
-              {
-                "color": "red",
-                "value": 90
               }
             ]
+          },
+          "custom": {
+            "spanNulls": false,
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "drawStyle": "line",
+            "showPoints": "never"
           }
         },
         "overrides": []
       },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "background",
-        "textMode": "value_and_name"
-      },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "time() - max by (lane) (pas_forecast_last_success_timestamp_seconds{lane=~\"$lane\"})",
-          "legendFormat": "{{lane}}",
-          "refId": "A"
+          "expr": "histogram_quantile(0.95, sum by(le, namespace) (rate(demo_http_request_duration_seconds_bucket{namespace=\"$lane\",service=\"demo-api\",handler=\"work\"}[1m])))",
+          "legendFormat": "P95",
+          "instant": false,
+          "range": true
         }
       ],
-      "id": 6
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
     },
     {
-      "type": "stat",
-      "title": "Forecast errors (1h)",
-      "description": "",
+      "id": 17,
+      "title": "k6 HTTP error rate",
+      "type": "timeseries",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -439,53 +881,60 @@
         "x": 6,
         "y": 24,
         "w": 6,
-        "h": 4
+        "h": 7
       },
+      "description": "Fraction of k6 traffic that failed. Missing or idle k6 telemetry is shown as a gap.",
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "percentunit",
+          "noValue": "Unavailable",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "blue",
                 "value": null
-              },
-              {
-                "color": "red",
-                "value": 1
               }
             ]
+          },
+          "custom": {
+            "spanNulls": false,
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "drawStyle": "line",
+            "showPoints": "never"
           }
         },
         "overrides": []
       },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "background",
-        "textMode": "value_and_name"
-      },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (lane) (increase(pas_forecast_errors_total{lane=~\"$lane\"}[1h]))",
-          "legendFormat": "{{lane}}",
-          "refId": "A"
+          "expr": "((sum by(lane) (rate(k6_http_reqs_total{lane=\"$lane\",status!~\"2..\"}[1m])) or sum by(lane) (rate(k6_http_reqs_total{lane=\"$lane\"}[1m])) * 0) / (sum by(lane) (rate(k6_http_reqs_total{lane=\"$lane\"}[1m])) > 0))",
+          "legendFormat": "Client errors",
+          "instant": false,
+          "range": true
         }
       ],
-      "id": 7
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
     },
     {
-      "type": "stat",
-      "title": "k6 dropped iterations (1h)",
-      "description": "Non-zero means the load generator could not keep the arrival rate; that run is not valid.",
+      "id": 18,
+      "title": "Completed requests",
+      "type": "timeseries",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -494,53 +943,60 @@
         "x": 12,
         "y": 24,
         "w": 6,
-        "h": 4
+        "h": 7
       },
+      "description": "Rate of completed responses.",
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "reqps",
+          "noValue": "Unavailable",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "blue",
                 "value": null
-              },
-              {
-                "color": "red",
-                "value": 1
               }
             ]
+          },
+          "custom": {
+            "spanNulls": false,
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "drawStyle": "line",
+            "showPoints": "never"
           }
         },
         "overrides": []
       },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "background",
-        "textMode": "value_and_name"
-      },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (lane) (increase(k6_dropped_iterations_total{lane=~\"$lane\"}[1h]))",
-          "legendFormat": "{{lane}}",
-          "refId": "A"
+          "expr": "sum by(namespace) (rate(demo_http_requests_total{namespace=\"$lane\",service=\"demo-api\",handler=\"work\"}[1m]))",
+          "legendFormat": "Responses",
+          "instant": false,
+          "range": true
         }
       ],
-      "id": 8
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
     },
     {
-      "type": "stat",
-      "title": "Ready replicas",
-      "description": "",
+      "id": 19,
+      "title": "k6 dropped iterations",
+      "type": "timeseries",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -549,44 +1005,347 @@
         "x": 18,
         "y": 24,
         "w": 6,
-        "h": 4
+        "h": 7
       },
+      "description": "Iterations k6 could not start. Some k6 runs emit no dropped-iteration series when there are no drops.",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "Unavailable",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "blue",
                 "value": null
               }
             ]
+          },
+          "custom": {
+            "spanNulls": false,
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "drawStyle": "line",
+            "showPoints": "never"
           }
         },
         "overrides": []
       },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ]
-        },
-        "colorMode": "background",
-        "textMode": "value_and_name"
-      },
       "targets": [
         {
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (namespace) (kube_deployment_status_replicas_ready{namespace=~\"$lane\", deployment=\"demo-api\"})",
-          "legendFormat": "{{namespace}}",
-          "refId": "A"
+          "expr": "sum by(lane) (increase(k6_dropped_iterations_total{lane=\"$lane\"}[5m]))",
+          "legendFormat": "Dropped, last 5m",
+          "instant": false,
+          "range": true
         }
       ],
-      "id": 9
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 20,
+      "title": "Reliability",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 21,
+      "title": "Forecast and source age",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 7
+      },
+      "description": "Seconds since the most recent successful forecast and the underlying source scrape it used.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "custom": {
+            "spanNulls": false,
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "drawStyle": "line",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "time() - max by(namespace) (pas_forecast_last_success_timestamp_seconds{namespace=\"$lane\",service=\"demo-api-forecaster\"})",
+          "legendFormat": "Forecast age",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "time() - max by(namespace) (pas_source_observation_timestamp_seconds{namespace=\"$lane\",service=\"demo-api-forecaster\"})",
+          "legendFormat": "Source scrape age",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 22,
+      "title": "Forecast failures",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 4,
+        "h": 7
+      },
+      "description": "No series before the first reported failure.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "custom": {
+            "spanNulls": false,
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "drawStyle": "line",
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by(namespace) (increase(pas_forecast_errors_total{namespace=\"$lane\",service=\"demo-api-forecaster\"}[5m]))",
+          "legendFormat": "Errors, last 5m",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 23,
+      "title": "HPA external metric",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 32,
+        "w": 4,
+        "h": 7
+      },
+      "description": "Availability from the HPA's last reported external target metric. No data when kube-state-metrics cannot see the HPA.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Unavailable",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "Available",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "((max by(namespace,horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_target_metric{namespace=\"$lane\",horizontalpodautoscaler=\"keda-hpa-demo-api\",metric_name=~\"s[0-9]+-prometheus\",metric_target_type=\"average\"}) * 0 + 1) or on(namespace,horizontalpodautoscaler) (max by(namespace,horizontalpodautoscaler) (kube_horizontalpodautoscaler_info{namespace=\"$lane\",horizontalpodautoscaler=\"keda-hpa-demo-api\"}) * 0))",
+          "legendFormat": "Available",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 24,
+      "title": "CPU fallback",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 32,
+        "w": 4,
+        "h": 7
+      },
+      "description": "CPU remains available for scale-up when the external metric is missing. Only shown when HPA reports CPU. The controller holds scale-down when the forecast metric is unavailable.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Unavailable",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Forecast + CPU",
+                  "color": "green"
+                },
+                "1": {
+                  "text": "CPU only",
+                  "color": "orange"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "(1 - ((max by(namespace,horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_target_metric{namespace=\"$lane\",horizontalpodautoscaler=\"keda-hpa-demo-api\",metric_name=~\"s[0-9]+-prometheus\",metric_target_type=\"average\"}) * 0 + 1) or on(namespace,horizontalpodautoscaler) (max by(namespace,horizontalpodautoscaler) (kube_horizontalpodautoscaler_info{namespace=\"$lane\",horizontalpodautoscaler=\"keda-hpa-demo-api\"}) * 0))) and on(namespace,horizontalpodautoscaler) max by(namespace,horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_target_metric{namespace=\"$lane\",horizontalpodautoscaler=\"keda-hpa-demo-api\",metric_name=\"cpu\",metric_target_type=\"utilization\"})",
+          "legendFormat": "CPU fallback",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      }
     }
   ]
 }

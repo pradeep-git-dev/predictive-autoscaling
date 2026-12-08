@@ -5,8 +5,6 @@
 {{- if and (eq .Values.forecaster.model "oracle") (not .Values.forecaster.window) }}
 {{- fail "the oracle model needs forecaster.window (--set-file forecaster.window=...)" }}
 {{- end }}
-{{- $scope := printf "namespace=%q,service=%q" .Release.Namespace (include "workload.forecasterName" .) }}
-{{- $lane := printf "%s,lane=%q" $scope .Release.Namespace }}
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
@@ -42,23 +40,7 @@ spec:
       metadata:
         serverAddress: {{ .Values.forecaster.prometheusUrl }}
         query: >-
-          max(
-            pas_predicted_rps{ {{- $lane }},model={{ .Values.forecaster.model | quote }}}
-            and ignoring(model)
-              (time() - pas_forecast_last_success_timestamp_seconds{ {{- $lane }}}
-                <= {{ .Values.forecaster.maxForecastAgeSeconds }})
-            and on(namespace,service,pod,instance,job,endpoint) (up{ {{- $scope }}} == 1)
-            and on(namespace,pod) (
-              (kube_pod_status_ready{namespace={{ .Release.Namespace | quote }},condition="true"} == 1)
-              unless on(namespace,pod)
-                kube_pod_deletion_timestamp{namespace={{ .Release.Namespace | quote }}}
-            )
-            {{- if eq .Values.forecaster.model "linear" }}
-            and ignoring(model)
-              (time() - pas_source_observation_timestamp_seconds{ {{- $lane }}}
-                <= {{ .Values.forecaster.maxObservationAgeSeconds }})
-            {{- end }}
-          )
+          {{- include "workload.forecastQuery" . | nindent 10 }}
         threshold: {{ .Values.scaler.thresholdRps | quote }}
         # An unavailable forecast blocks downscaling. A healthy CPU trigger can still scale up.
         ignoreNullValues: "false"

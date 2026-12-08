@@ -1,0 +1,41 @@
+{{- if and (eq .Values.scaler.mode "predictive") .Values.serviceMonitor.enabled }}
+{{- $labels := dict "namespace" .Release.Namespace "deployment" .Values.app.name
+      "model" .Values.forecaster.model
+      "scaling_mode" (ternary "hybrid" "forecast-only" .Values.scaler.hybrid) }}
+{{- $horizon := mul 60 .Values.forecaster.horizon }}
+{{- if eq .Values.forecaster.model "linear" }}
+{{- $horizon = .Values.forecaster.liveHorizonSeconds }}
+{{- end }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "workload.forecasterName" . }}
+  labels:
+    {{- include "workload.labels" . | nindent 4 }}
+    release: {{ .Values.serviceMonitor.ruleRelease | quote }}
+spec:
+  groups:
+    - name: pas-{{ .Release.Namespace }}-{{ .Values.app.name }}
+      rules:
+        - record: pas_scaler_threshold_rps
+          expr: vector({{ .Values.scaler.thresholdRps }})
+          labels:
+            {{- toYaml $labels | nindent 12 }}
+        - record: pas_scaler_min_replicas
+          expr: vector({{ .Values.scaler.minReplicas }})
+          labels:
+            {{- toYaml $labels | nindent 12 }}
+        - record: pas_scaler_max_replicas
+          expr: vector({{ .Values.scaler.maxReplicas }})
+          labels:
+            {{- toYaml $labels | nindent 12 }}
+        - record: pas_dashboard_forecast_horizon_seconds
+          expr: vector({{ $horizon }})
+          labels:
+            {{- toYaml $labels | nindent 12 }}
+        - record: pas_scaler_valid_forecast_rps
+          expr: >-
+            {{- include "workload.forecastQuery" . | nindent 12 }}
+          labels:
+            {{- toYaml $labels | nindent 12 }}
+{{- end }}
