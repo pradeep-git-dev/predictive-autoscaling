@@ -37,12 +37,16 @@
     "forecaster": {
       "type": "object",
       "properties": {
-        "model": {"enum": ["naive", "last", "arima", "lstm", "lstm-p90", "oracle"]},
+        "model": {"enum": ["naive", "linear", "last", "arima", "lstm", "lstm-p90", "oracle"]},
         "quantile": {"type": "string", "pattern": "^(|0?[.][0-9]+)$"},
         "horizon": {"type": "integer", "minimum": 1},
         "lead": {"type": "string", "pattern": "^[0-9]+,[0-9]+$"},
         "intervalSeconds": {"type": "number", "exclusiveMinimum": 0},
-        "historyMinutes": {"type": "integer", "minimum": 1}
+        "historyMinutes": {"type": "integer", "minimum": 1},
+        "query": {"type": "string"},
+        "liveStepSeconds": {"type": "integer", "minimum": 5},
+        "liveHistorySeconds": {"type": "integer", "minimum": 15},
+        "liveHorizonSeconds": {"type": "integer", "minimum": 5}
       }
     }
   }

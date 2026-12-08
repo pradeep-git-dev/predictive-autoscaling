@@ -1,4 +1,7 @@
 {{- if eq .Values.scaler.mode "predictive" }}
+{{- if and (eq .Values.forecaster.model "linear") .Values.forecaster.window }}
+{{- fail "the linear model uses live Prometheus observations without a replay window" }}
+{{- end }}
 {{- $name := include "workload.forecasterName" . }}
 {{- if .Values.forecaster.window }}
 apiVersion: v1
@@ -50,6 +53,10 @@ spec:
             - {name: PAS_MODEL, value: {{ .Values.forecaster.model | quote }}}
             - {name: PAS_LANE, value: {{ .Release.Namespace | quote }}}
             - {name: PAS_PROMETHEUS_URL, value: {{ .Values.forecaster.prometheusUrl | quote }}}
+            - {name: PAS_QUERY, value: {{ .Values.forecaster.query | quote }}}
+            - {name: PAS_LIVE_STEP_SECONDS, value: {{ .Values.forecaster.liveStepSeconds | quote }}}
+            - {name: PAS_LIVE_HISTORY_SECONDS, value: {{ .Values.forecaster.liveHistorySeconds | quote }}}
+            - {name: PAS_LIVE_HORIZON_SECONDS, value: {{ .Values.forecaster.liveHorizonSeconds | quote }}}
             - {name: PAS_HORIZON, value: {{ .Values.forecaster.horizon | quote }}}
             - {name: PAS_LEAD, value: {{ .Values.forecaster.lead | quote }}}
             - {name: PAS_QUANTILE, value: {{ .Values.forecaster.quantile | quote }}}

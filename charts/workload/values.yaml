@@ -35,7 +35,11 @@ forecaster:
     repository: ""          # REQUIRED in predictive mode, e.g. <acr>.azurecr.io/pas/forecaster
     tag: ""
     pullPolicy: IfNotPresent
-  model: naive              # naive | last | arima | lstm | lstm-p90 | oracle
+  liveStepSeconds: 15
+  liveHistorySeconds: 180
+  liveHorizonSeconds: 60
+  query: ""
+  model: naive              # naive | linear | last | arima | lstm | lstm-p90 | oracle
   quantile: ""              # e.g. "0.9" for naive/arima; LSTM quantile models ignore this
   horizon: 10
   lead: "2,4"

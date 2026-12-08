@@ -88,6 +88,15 @@ scalers:
         policies: [{type: Percent, value: 100, periodSeconds: 15}]
       scaleDown:
         stabilizationWindowSeconds: 300
+  linear-live:
+    mode: predictive
+    model: linear
+    cpu_target_percent: *tuned_cpu
+    behavior: *tuned_behavior
+    interval_seconds: 15
+    live_step_seconds: 15
+    live_history_seconds: 180
+    live_horizon_seconds: 60
   naive:     {mode: predictive, model: naive, cpu_target_percent: *tuned_cpu, behavior: *tuned_behavior}
   arima:     {mode: predictive, model: arima, cpu_target_percent: *tuned_cpu, behavior: *tuned_behavior}
   arima-p90: {mode: predictive, model: arima, quantile: 0.9, cpu_target_percent: *tuned_cpu, behavior: *tuned_behavior}

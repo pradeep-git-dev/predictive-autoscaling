@@ -59,6 +59,14 @@ def lane_values(cfg: Config, lane: str, scaler: str, *, startup_delay: int | Non
             "intervalSeconds": cfg.forecast.interval_seconds,
             "historyMinutes": cfg.forecast.history_minutes,
         }
+        if preset["model"] == "linear":
+            values["forecaster"].update(
+                intervalSeconds=preset.get("interval_seconds", 15),
+                liveStepSeconds=preset.get("live_step_seconds", 15),
+                liveHistorySeconds=preset.get("live_history_seconds", 180),
+                liveHorizonSeconds=preset.get("live_horizon_seconds", 60),
+                query=preset.get("query", ""),
+            )
     return values
 
 
@@ -67,6 +75,8 @@ def deploy_lane(cfg: Config, lane: str, scaler: str, *, window: Path | None = No
                 wait: bool = True) -> dict[str, Any]:
     values = lane_values(cfg, lane, scaler, startup_delay=startup_delay,
                          static_replicas=static_replicas)
+    if window is not None and values.get("forecaster", {}).get("model") == "linear":
+        raise ConfigError("linear-live uses Prometheus observations without a replay window")
     ensure_namespace(lane)
     with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as fh:
         yaml.safe_dump(values, fh, sort_keys=False)
