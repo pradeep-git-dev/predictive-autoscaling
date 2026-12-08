@@ -37,8 +37,10 @@ class ForecastResult:
     last_observed: float | None
     history_minutes: int
     observed_minutes: int
+    step_seconds: int = 60
 
     def as_dict(self) -> dict:
+        count_unit = "minutes" if self.step_seconds == 60 else "samples"
         return {
             "wall_time": self.wall_time,
             "trace_time": self.trace_time.isoformat(),
@@ -46,8 +48,13 @@ class ForecastResult:
             "predicted_rps": round(self.predicted_rps, 3),
             "last_observed_rps": None if self.last_observed is None
             else round(self.last_observed, 3),
-            "history_minutes": self.history_minutes,
-            "observed_minutes": self.observed_minutes,
+            f"history_{count_unit}": self.history_minutes,
+            f"observed_{count_unit}": self.observed_minutes,
+            "step_seconds": self.step_seconds,
+            "forecast_ends_at": [
+                (self.trace_time + pd.Timedelta(seconds=(h + 1) * self.step_seconds)).isoformat()
+                for h in range(1, len(self.forecast) + 1)
+            ],
         }
 
 
@@ -63,6 +70,8 @@ class Engine:
     ingest_delay_seconds: float = 20.0
     warm_start: pd.Series | None = None
     anchor: float | None = field(default=None)
+    live_step_seconds: int = 60
+    live_history_samples: int | None = None
 
     @property
     def window_start(self) -> pd.Timestamp | None:
@@ -88,12 +97,15 @@ class Engine:
     def history(self, now: float) -> tuple[pd.Series, int]:
         """Return (history on the model's clock, number of observed minutes in it)."""
         if self.warm_start is None:
-            end = math.floor((now - self.ingest_delay_seconds) / 60) * 60
-            start = end - 60 * (self.history_minutes - 1)
-            obs = self.fetch(start, end, 60)
-            index = pd.date_range(pd.Timestamp(start, unit="s") - pd.Timedelta(minutes=1),
-                                  periods=self.history_minutes, freq="min")
-            values = _align(obs, pd.Timestamp(start, unit="s"), self.history_minutes)
+            step = self.live_step_seconds
+            samples = self.live_history_samples or self.history_minutes
+            end = math.floor((now - self.ingest_delay_seconds) / step) * step
+            start = end - step * (samples - 1)
+            obs = self.fetch(start, end, step)
+            first = pd.Timestamp(start, unit="s")
+            index = pd.date_range(first - pd.Timedelta(seconds=step), periods=samples,
+                                  freq=pd.Timedelta(seconds=step))
+            values = _align(obs, first, samples, step)
             return pd.Series(values, index=index), int(np.isfinite(values).sum())
 
         warm = self.warm_start
@@ -115,7 +127,10 @@ class Engine:
         expects_live = self.warm_start is None or self._elapsed_minutes(now) > 0
         if expects_live and observed == 0:
             raise ValueError("no finite live observations available")
-        forecast = self.model.predict(history, self.horizon, quantile=self.quantile)
+        forecast = np.asarray(self.model.predict(history, self.horizon, quantile=self.quantile))
+        if (forecast.shape != (self.horizon,) or not np.isfinite(forecast).all()
+                or (forecast < 0).any()):
+            raise ValueError("model returned an invalid forecast vector")
         predicted = lead_target(forecast, self.lead)
         if not math.isfinite(predicted):
             raise ValueError("forecast produced non-finite predicted_rps")
@@ -128,15 +143,16 @@ class Engine:
             last_observed=float(finite.iloc[-1]) if observed and len(finite) else None,
             history_minutes=len(history),
             observed_minutes=observed,
+            step_seconds=self.live_step_seconds if self.warm_start is None else 60,
         )
 
 
-def _align(obs: pd.Series, first: pd.Timestamp, n: int) -> np.ndarray:
-    """Place fetched samples on the expected 1-minute grid starting at `first` (NaN if absent)."""
-    grid = pd.date_range(first, periods=n, freq="min")
+def _align(obs: pd.Series, first: pd.Timestamp, n: int, step: int = 60) -> np.ndarray:
+    """Align fetched samples to the time grid, filling absent values with NaN."""
+    grid = pd.date_range(first, periods=n, freq=pd.Timedelta(seconds=step))
     if obs is None or obs.empty:
         return np.full(n, np.nan)
     obs = obs.copy()
     obs.index = pd.DatetimeIndex(obs.index).round("s")
-    return obs.reindex(grid, method="nearest", tolerance=pd.Timedelta(seconds=5)).to_numpy(
-        dtype=float)
+    tolerance = pd.Timedelta(seconds=min(5, step / 3))
+    return obs.reindex(grid, method="nearest", tolerance=tolerance).to_numpy(dtype=float)
