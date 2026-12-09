@@ -62,6 +62,8 @@ def lane_values(cfg: Config, lane: str, scaler: str, *, startup_delay: int | Non
             "maxForecastAgeSeconds": preset.get("max_forecast_age_seconds", 90),
         }
         if preset["model"] == "linear":
+            if "scrape_interval" in preset:
+                values["serviceMonitor"] = {"interval": preset["scrape_interval"]}
             values["forecaster"].update(
                 intervalSeconds=preset.get("interval_seconds", 15),
                 liveStepSeconds=preset.get("live_step_seconds", 15),

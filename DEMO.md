@@ -54,7 +54,11 @@ pas demo live --lane lane-b --yes
 pas down
 ```
 
-`pas reset` stops active Jobs marked as guided demos in the selected namespace and waits for HPA to restore the minimum with fresh metrics. It retains completed Job logs and leaves replay or independent k6 Jobs in place. Ctrl+C during the ramp attempts to stop only the Job that invocation started. Ctrl+C during stabilization leaves HPA running. Restart the environment with `pas up --lane lane-b`.
+`pas reset` stops active Jobs marked as guided demos in the selected namespace and waits for HPA to restore the minimum with fresh metrics. It retains completed Job logs and leaves replay or independent k6 Jobs in place. Ctrl+C during the ramp attempts to stop only the Job that invocation started. Ctrl+C during stabilization leaves HPA running.
+
+After `pas down`, run `pas up --lane lane-b` and `pas status --lane lane-b`. At idle, look for two ready pods, 0 RPS forecasts, and `HPA forecast available (ValidMetricFound)`. Reopen the dashboard forward if it disconnected when the cluster stopped.
+
+Allow several minutes for forecast warm-up after restarting immediately after a scale-down. Prometheus can retain samples from retired pods in its lookback window after a stop. The forecaster waits until it has a fresh source observation.
 
 ## Troubleshooting
 
@@ -63,6 +67,7 @@ pas down
 | Docker is unavailable | Start Docker and rerun `pas init`. |
 | PAS reports a context mismatch | Select `kind-pas` with `kubectl config use-context kind-pas`. |
 | Forecast or actual RPS is unavailable | Run `pas status --lane lane-b`. New ServiceMonitors can take up to two minutes to appear. Inspect `kubectl -n lane-b logs deploy/demo-api-forecaster --tail=30` if it persists. |
+| Idle forecast is zero but the HPA metric is unavailable | Zero is valid once both age checks pass and HPA sees the external sample. Check the source age in `pas status --lane lane-b`, then run `kubectl -n lane-b describe hpa keda-hpa-demo-api` and `kubectl -n keda logs deploy/keda-operator --tail=30`. The live presets use five-second scrapes and ten-second forecast cycles to stay within the 45-second limit. Rerun `pas up --lane lane-b` to deploy the current presets. |
 | Namespace has an active k6 Job | Let replay or independent load finish. Use `pas reset` for active guided load. |
 | Helm reports a trigger conflict after manual fault injection | Restore Helm ownership for the affected namespace before rerunning. Ordinary mode changes use Helm and do not need a manual edit to the ScaledObject. |
 | Replica count remains high after traffic ends | Look for a fresh forecast and HPA metric status in `pas watch`. The five-minute scale-down stabilization delays reductions. |
@@ -72,7 +77,13 @@ Historical replay remains available through `pas demo start` and `pas demo stop`
 
 ## Verified local results
 
-The default profile went from **2 → 6 → 2 ready pods** in about 11 minutes. It completed 29,364 HTTP requests with zero HTTP errors and 35 dropped iterations. After reset, a shorter repeat went from **2 → 5 → 2 ready pods** in about nine minutes, with 23,199 requests and zero HTTP errors or dropped iterations. Both runs used the same normal stabilization policy.
+The Phase 3 stabilization check used the normal 300-second scale-down window. Each run returned to two ready pods automatically, with zero HTTP errors and zero dropped iterations.
+
+| Run | Initial → peak → final ready pods | HTTP requests | Client P95 |
+| --- | --- | ---: | ---: |
+| Default | 2 → 6 → 2 | 29,399 | 6.75 ms |
+| Shorter repeat after reset | 2 → 5 → 2 | 23,199 | 4.60 ms |
+| Default after `pas down` and `pas up` | 2 → 6 → 2 | 29,400 | 4.04 ms |
 
 ```sh
 pas demo live --lane lane-b --yes --rates 10 100 230 230 10 --stage-seconds 40

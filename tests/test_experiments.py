@@ -13,6 +13,7 @@ from pas.experiments.lanes import lane_values
 from pas.experiments.loadgen import k6_job, parse_summary
 from pas.experiments.measure import choose_capacity
 from pas.experiments.runner import make_plan, select
+from pas.forecaster.service import Settings, create_app
 
 IMAGES = {"demo-api": ("acr.io/pas/demo-api", "t1"), "forecaster": ("acr.io/pas/forecaster", "t1")}
 
@@ -58,7 +59,8 @@ def test_lane_values_configure_live_linear_forecasting(project):
     assert forecast["liveStepSeconds"] == 15
     assert forecast["liveHistorySeconds"] == 180
     assert forecast["liveHorizonSeconds"] == 120
-    assert forecast["intervalSeconds"] == 15
+    assert forecast["intervalSeconds"] == 10
+    assert values["serviceMonitor"]["interval"] == "5s"
     assert forecast["maxForecastAgeSeconds"] == 45
     assert values["scaler"]["hybrid"] is True
     only = lane_values(project, "lane-a", "linear-live-only", images=IMAGES)
@@ -80,7 +82,22 @@ def test_rendered_prometheus_scaler_rejects_missing_and_stale_metrics(
         ["helm", "template", "test", str(chart), "-n", "lane-a", "-f", "-"],
         input=yaml.safe_dump(values), text=True, capture_output=True, check=True,
     )
-    manifests = {obj["kind"]: obj for obj in yaml.safe_load_all(rendered.stdout) if obj}
+    documents = [obj for obj in yaml.safe_load_all(rendered.stdout) if obj]
+    manifests = {obj["kind"]: obj for obj in documents}
+    scrapes = {obj["metadata"]["name"]: obj["spec"]["endpoints"][0]["interval"]
+               for obj in documents if obj["kind"] == "ServiceMonitor"}
+    live = preset.startswith("linear")
+    assert scrapes == dict.fromkeys(
+        ["demo-api", "demo-api-forecaster"], "5s" if live else "15s")
+    if live:
+        forecast = values["forecaster"]
+        engine = create_app(Settings(model="linear")).state.service.engine
+        # Bound the nominal age across all phases of the model grid, both scraper
+        # schedules and the forecast cycle. Leave headroom for work and jitter.
+        source_age_budget = (engine.ingest_delay_seconds + forecast["liveStepSeconds"]
+                             + sum(int(interval.removesuffix("s")) for interval in scrapes.values())
+                             + forecast["intervalSeconds"])
+        assert source_age_budget < forecast["maxObservationAgeSeconds"]
     scaled = manifests["ScaledObject"]["spec"]
     assert scaled["minReplicaCount"] == 2
     assert scaled["maxReplicaCount"] == 20

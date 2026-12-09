@@ -28,7 +28,7 @@ Phase 1 acceptance requires a configurable short-horizon forecast from actual Pr
 
 ## Live forecast
 
-`linear-live` in pas.yaml selects `LinearTrend` in src/pas/models/linear.py. It refits ordinary least squares with the existing NumPy dependency using recent Prometheus observations only. By default the preset uses 15-second samples, 180 seconds of history, a 120-second forecast, and a 15-second cycle. The Prometheus input is a trailing 1-minute request rate sampled every 15 seconds. A custom query can be supplied in the preset or through `PAS_QUERY`.
+`linear-live` in pas.yaml selects `LinearTrend` in src/pas/models/linear.py. It refits ordinary least squares with NumPy using recent Prometheus observations. The live presets use a 15-second model grid, 180 seconds of history, and a 120-second forecast. The workload and forecaster are scraped every five seconds, and the forecast refreshes every ten seconds. This leaves room for the grid alignment and scrape delays within the existing 45-second source-age limit. The Prometheus input is a trailing one-minute request rate. A custom query can be supplied in the preset or through `PAS_QUERY`.
 
 The live forecast uses the existing peak-RPS policy across all future steps. The endpoint reports each step's interval-end timestamp and the service withdraws the live forecast on a failed cycle. A missing newest point or insufficient coverage fails inference. The replay clock and model presets still use minute buckets.
 
@@ -45,5 +45,9 @@ The local live presets use a per-preset capacity of 100 RPS per pod from a short
 ## Guided live demo
 
 `src/pas/experiments/live.py` connects existing container and cluster startup, Helm deployment, Prometheus snapshots, and the k6 Job runner. The argparse entry points in `src/pas/cli.py` are `pas init`, `pas up`, `pas status`, `pas watch`, `pas dashboard`, `pas demo live`, `pas reset`, and `pas down`. The default is lane-b and forecast-only, with `--mode hybrid` for CPU fallback. The demo uses the normal 300-second stabilization setting. Reset stops only active guide-labeled Jobs and waits on HPA for the baseline.
+
+The guided baseline checks the HPA's current external forecast metric, including a numeric zero, so a valid CPU metric alone cannot release the baseline in hybrid mode. Status shows both forecast generation age and source scrape age. The wait prints checks when a blocker changes and repeats the active checks in its timeout error.
+
+Startup checks the Prometheus and Grafana HTTP health endpoints through bounded, retried port forwards. After resuming kind, rollout status can briefly reflect pod state from before the kubelet restarted.
 
 The `pas-overview` Grafana dashboard uses `charts/workload/templates/forecast-rules.yaml` to read the installed capacity threshold, replica limits, model/mode, horizon and eligible forecast. The KEDA trigger and recording rule share the same PromQL helper. Forecast peaks are graphed at issue evaluation, and the forecaster API retains interval-end timestamps for individual predictions. HPA metric availability comes from kube-state-metrics. Headlamp uses the existing local kubeconfig.

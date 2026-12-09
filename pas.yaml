@@ -93,7 +93,9 @@ scalers:
     model: linear
     cpu_target_percent: *tuned_cpu
     behavior: *tuned_behavior
-    interval_seconds: 15
+    # Leave room in the 45s source-age budget for grid alignment and both scrapes.
+    interval_seconds: 10
+    scrape_interval: 5s
     live_step_seconds: 15
     live_history_seconds: 180
     live_horizon_seconds: 120

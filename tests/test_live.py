@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 from pas.cli import build_parser, main
 from pas.experiments import live
@@ -34,6 +35,7 @@ def test_status_scopes_metrics_to_lane_and_distinguishes_zero_from_missing(monke
         "triggers": [{"type": "prometheus", "metadata": {"query": "scoped", "threshold": "80"}}],
     })
     scaler["metadata"]["annotations"] = {"pas.dev/model": "linear"}
+    scaler["status"] = {"externalMetricNames": ["s0-prometheus"]}
     objects = [
         item("Deployment", "demo-api", spec={"replicas": 2},
              status={"replicas": 2, "readyReplicas": 2}),
@@ -48,27 +50,52 @@ def test_status_scopes_metrics_to_lane_and_distinguishes_zero_from_missing(monke
             return 0
         if "last_success" in expr:
             return float("nan")
+        if "source_observation_timestamp" in expr:
+            return 48.5
         assert 'namespace="lane-b",service="demo-api"' in expr
         raise PrometheusError("no samples")
 
     current = live.snapshot(SimpleNamespace(query_value=query), "lane-b")
     assert current.predicted == 0 and current.actual is None and current.age is None
+    assert current.source_age == 48.5
+    assert not current.external_metric_available
     assert current.required == 2 and current.pods == {"demo-pod": True}
     assert not live.ready_baseline(current)
     live.describe(current)
     assert "actual unavailable" in capsys.readouterr().out
+    objects[-1]["status"]["currentMetrics"] = [
+        {"type": "External", "external": {
+            "metric": {"name": "s0-prometheus"}, "current": {"averageValue": "0"},
+        }},
+    ]
+    assert live.snapshot(SimpleNamespace(query_value=query), "lane-b").external_metric_available
 
 
 def state(ready=2, predicted=0):
     return live.Snapshot("predictive-only", "linear", ready, ready, ready, {}, 0, predicted,
-                         2, "120", 2 if predicted is not None else None, "ValidMetricFound", 2)
+                         2, "120", 2 if predicted is not None else None, "ValidMetricFound", 2,
+                         external_metric_available=True)
 
 
-def test_baseline_timeout_waits_for_metrics(monkeypatch):
+def test_baseline_needs_forecast_metric_even_when_hybrid_cpu_is_valid():
+    current = state()
+    current.mode = "hybrid"
+    current.external_metric_available = False
+    assert not live.ready_baseline(current)
+    current.external_metric_available = True
+    assert live.ready_baseline(current)
+
+
+def test_baseline_timeout_explains_missing_metrics_without_repeating_status(monkeypatch, capsys):
     monkeypatch.setattr(live, "snapshot", lambda *_: state(predicted=None))
-    monkeypatch.setattr(live.time, "monotonic", lambda: 0)
-    with pytest.raises(CommandError, match="ready baseline with valid metrics"):
-        live.wait_baseline(None, "lane-b", timeout=0)
+    ticks = iter([0, 0, 10, 20])
+    monkeypatch.setattr(live.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(live.time, "sleep", lambda _: None)
+    with pytest.raises(CommandError, match="Forecast query has no usable sample"):
+        live.wait_baseline(None, "lane-b", timeout=20)
+    out = capsys.readouterr().out
+    assert out.count("forecast peak unavailable") == 1
+    assert "kubectl -n lane-b logs deploy/demo-api-forecaster" in out
 
 
 def test_reset_only_stops_active_guided_jobs(project, monkeypatch):
@@ -154,6 +181,40 @@ def test_init_reports_docker_failure_before_touching_kind(project, monkeypatch):
     with pytest.raises(CommandError, match="Start Docker and rerun"):
         live.initialize(project)
     assert commands == [["docker", "info", "--format", "{{.ServerVersion}}"]]
+
+
+def test_monitoring_ready_retries_stale_pod_and_unready_http(monkeypatch):
+    connections = iter([CommandError("pod not found"), "http://localhost", "http://localhost"])
+    urls = []
+    delays = []
+
+    def forward(service, port, **kwargs):
+        result = next(connections)
+        if isinstance(result, CommandError):
+            raise result
+        return nullcontext(result)
+
+    def get(url, **kwargs):
+        urls.append(url)
+        response = requests.Response()
+        response.status_code = 503 if len(urls) == 1 else 200
+        return response
+
+    monkeypatch.setattr(live, "port_forward", forward)
+    monkeypatch.setattr(live.requests, "get", get)
+    monkeypatch.setattr(live.time, "sleep", delays.append)
+    live.wait_monitoring("monitoring/prometheus", 9090, "/-/ready")
+    assert urls == ["http://localhost/-/ready"] * 2
+    assert delays == [2, 2]
+
+
+def test_monitoring_timeout_reports_service_and_last_failure(monkeypatch):
+    def forward(*args, **kwargs):
+        raise CommandError("pod not found")
+
+    monkeypatch.setattr(live, "port_forward", forward)
+    with pytest.raises(CommandError, match="describe svc prometheus.*pod not found"):
+        live.wait_monitoring("monitoring/prometheus", 9090, "/-/ready", timeout=0)
 
 
 def test_down_stops_kind_without_deleting_it(project, monkeypatch):

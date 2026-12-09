@@ -9,6 +9,8 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+import requests
+
 from pas import infra
 from pas.config import Config, ConfigError
 from pas.experiments.lanes import APP, FORECASTER, deploy_lane
@@ -33,6 +35,26 @@ def require_local(cfg: Config) -> None:
 def validate_lane(cfg: Config, lane: str) -> None:
     if lane not in cfg.lanes:
         raise ConfigError(f"unknown lane {lane!r}; choose one of {', '.join(cfg.lanes)}")
+
+
+def wait_monitoring(service: str, port: int, health_path: str, timeout: float = 90) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            remaining = max(0.1, deadline - time.monotonic())
+            with port_forward(service, port, timeout_s=min(10, remaining)) as url:
+                remaining = max(0.1, deadline - time.monotonic())
+                requests.get(f"{url}{health_path}", timeout=min(5, remaining)).raise_for_status()
+            return
+        except (CommandError, requests.RequestException) as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                namespace, name = service.split("/", 1)
+                raise CommandError(f"Monitoring service {service} did not become ready. "
+                                   f"Check `kubectl -n {namespace} get pods` and "
+                                   f"`kubectl -n {namespace} describe svc {name}`. "
+                                   f"The last failure was {exc}") from exc
+            time.sleep(min(2, remaining))
 
 
 def initialize(cfg: Config) -> None:
@@ -75,17 +97,17 @@ def initialize(cfg: Config) -> None:
     for apiservice in ("v1beta1.metrics.k8s.io", "v1beta1.external.metrics.k8s.io"):
         run(["kubectl", "wait", "--for=condition=Available", "apiservice", apiservice,
              "--timeout=90s"], capture=True, timeout=100)
-    for service, resource, port in (
-        (cfg.cluster.prometheus_service, "statefulset", 9090),
-        (cfg.cluster.grafana_service, "deployment", 80),
+    for service, resource, port, health_path in (
+        (cfg.cluster.prometheus_service, "statefulset", 9090, "/-/ready"),
+        (cfg.cluster.grafana_service, "deployment", 80, "/api/health"),
     ):
         namespace, name = service.split("/", 1)
         # The Prometheus operator prefixes the StatefulSet name.
         target = f"prometheus-{name}" if resource == "statefulset" else name
         run(["kubectl", "-n", namespace, "rollout", "status", f"{resource}/{target}",
              "--timeout=180s"], timeout=190)
-        with port_forward(service, port, timeout_s=30):
-            pass
+        # Rollout status can reflect the previous kubelet state after a kind restart.
+        wait_monitoring(service, port, health_path)
     infra.install_dashboards(cfg)
 
 
@@ -143,6 +165,8 @@ class Snapshot:
     hpa_status: str
     baseline: int
     last_scale_at: str | None = None
+    source_age: float | None = None
+    external_metric_available: bool = False
 
 
 def metric(prom: Prometheus, query: str) -> float | None:
@@ -165,8 +189,14 @@ def snapshot(prom: Prometheus, lane: str) -> Snapshot:
     model = scaler.get("metadata", {}).get("annotations", {}).get("pas.dev/model", "none")
     mode = "hybrid" if any(t["type"] == "cpu" for t in triggers) else "predictive-only"
     hpa = objects.get(("HorizontalPodAutoscaler", f"keda-hpa-{APP}"), {})
-    condition = next((c["reason"] for c in hpa.get("status", {}).get("conditions", [])
+    hpa_status = hpa.get("status", {})
+    condition = next((c["reason"] for c in hpa_status.get("conditions", [])
                       if c["type"] == "ScalingActive"), "waiting for HPA")
+    external_names = scaler.get("status", {}).get("externalMetricNames", [])
+    external_available = any(
+        entry.get("external", {}).get("metric", {}).get("name") in external_names
+        for entry in hpa_status.get("currentMetrics", [])
+    )
     forecaster = objects.get(("Deployment", FORECASTER), {})
     containers = forecaster.get("spec", {}).get("template", {}).get("spec", {}).get(
         "containers", [])
@@ -181,6 +211,8 @@ def snapshot(prom: Prometheus, lane: str) -> Snapshot:
     predicted = metric(prom, trigger["query"]) if trigger else None
     age = metric(prom, "time() - max(pas_forecast_last_success_timestamp_seconds"
                  f'{{namespace="{lane}",service="{FORECASTER}"}})')
+    source_age = metric(prom, "time() - min(pas_source_observation_timestamp_seconds"
+                        f'{{namespace="{lane}",service="{FORECASTER}"}})')
     minimum = scaler.get("spec", {}).get("minReplicaCount", 0)
     maximum = scaler.get("spec", {}).get("maxReplicaCount", 0)
     required = (max(minimum, min(maximum, math.ceil(predicted / float(trigger["threshold"]))))
@@ -190,7 +222,7 @@ def snapshot(prom: Prometheus, lane: str) -> Snapshot:
                     app.get("status", {}).get("readyReplicas", 0),
                     app.get("status", {}).get("replicas", 0), pods, actual, predicted, age,
                     env.get("PAS_LIVE_HORIZON_SECONDS", "?"), required, condition, minimum,
-                    hpa.get("status", {}).get("lastScaleTime"))
+                    hpa_status.get("lastScaleTime"), source_age, external_available)
 
 
 def describe(s: Snapshot) -> None:
@@ -198,10 +230,13 @@ def describe(s: Snapshot) -> None:
         return f"{value:.1f}{unit}" if value is not None and math.isfinite(value) else "unavailable"
 
     estimate = s.required if s.required is not None else "unavailable"
+    external = "available" if s.external_metric_available else "unavailable"
     print(f"{time.strftime('%H:%M:%S')}  {s.mode}/{s.model}  "
           f"actual {fmt(s.actual, ' RPS')}  forecast peak {fmt(s.predicted, ' RPS')}  "
-          f"age {fmt(s.age, 's')}  horizon {s.horizon}s  estimated {estimate}  "
-          f"replicas current/desired/ready {s.current}/{s.desired}/{s.ready}  {s.hpa_status}",
+          f"age {fmt(s.age, 's')}  source age {fmt(s.source_age, 's')}  "
+          f"horizon {s.horizon}s  estimated {estimate}  "
+          f"replicas current/desired/ready {s.current}/{s.desired}/{s.ready}  "
+          f"HPA forecast {external} ({s.hpa_status})",
           flush=True)
 
 
@@ -237,27 +272,56 @@ def ready_baseline(s: Snapshot) -> bool:
     return (s.model == "linear" and s.baseline > 0 and
             s.current == s.desired == s.ready == s.baseline and
             s.actual is not None and s.required == s.baseline and
-            s.hpa_status == "ValidMetricFound")
+            s.hpa_status == "ValidMetricFound" and s.external_metric_available)
+
+
+def baseline_blockers(s: Snapshot, lane: str) -> tuple[str, ...]:
+    reasons = []
+    if not s.current == s.desired == s.ready == s.baseline:
+        reasons.append(f"Waiting for {s.baseline} ready replicas after HPA stabilization. "
+                       f"Check `kubectl -n {lane} get pods`")
+    if s.actual is None:
+        reasons.append(f"Workload RPS is missing. Check the demo-api target in Prometheus and "
+                       f"`kubectl -n {lane} get servicemonitor`")
+    if s.predicted is None:
+        reasons.append("Forecast query has no usable sample. Check forecast age, source age and "
+                       "target readiness, then "
+                       f"`kubectl -n {lane} logs deploy/{FORECASTER} --tail=30`")
+    elif s.required != s.baseline:
+        reasons.append("Forecast still requests more than the baseline replica count")
+    if not s.external_metric_available or s.hpa_status != "ValidMetricFound":
+        reasons.append(f"HPA forecast metric is unavailable ({s.hpa_status}). Check "
+                       f"`kubectl -n {lane} describe hpa keda-hpa-{APP}` and "
+                       "`kubectl -n keda logs deploy/keda-operator --tail=30`")
+    return tuple(reasons)
 
 
 def wait_baseline(prom: Prometheus, lane: str, timeout: float = BASELINE_TIMEOUT,
                   peak: int = 0) -> tuple[Snapshot, int]:
     deadline = time.monotonic() + timeout
     previous = None
+    previous_blockers = None
     while True:
         current = snapshot(prom, lane)
         peak = max(peak, current.ready)
-        describe(current)
         if previous is not None:
             describe_changes(lane, previous, current)
-        previous = current
         if current.model != "linear":
             raise CommandError(f"{lane} has no live forecaster. Run `pas up --lane {lane}`.")
         if ready_baseline(current):
+            describe(current)
             return current, peak
+        blockers = baseline_blockers(current, lane)
+        counts = (current.current, current.desired, current.ready)
+        if (previous is None or blockers != previous_blockers
+                or counts != (previous.current, previous.desired, previous.ready)):
+            describe(current)
+            if blockers != previous_blockers:
+                print("Waiting for a healthy baseline. " + ". ".join(blockers) + ".", flush=True)
         if time.monotonic() >= deadline:
             raise CommandError(f"{lane} did not reach its ready baseline with valid metrics. "
-                               f"Check `pas status --lane {lane}` and forecaster logs.")
+                               + ". ".join(blockers) + ".")
+        previous, previous_blockers = current, blockers
         time.sleep(10)
 
 
