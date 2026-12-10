@@ -177,6 +177,16 @@ def metric(prom: Prometheus, query: str) -> float | None:
         return None
 
 
+def transient_kube_read(error: CommandError) -> bool:
+    detail = str(error).rpartition("\n")[2].lower()
+    return any(message in detail for message in (
+        "timeout exceeded", "timed out", "i/o timeout", "tls handshake timeout",
+        "deadline exceeded",
+        "connection reset", "connection refused", "service unavailable",
+        "server is currently unable",
+    ))
+
+
 def snapshot(prom: Prometheus, lane: str) -> Snapshot:
     items = kubectl_json("-n", lane, "get", "deploy,scaledobject,hpa,pods", KUBE_TIMEOUT)["items"]
     objects = {(item["kind"], item["metadata"]["name"]): item for item in items}
@@ -301,8 +311,19 @@ def wait_baseline(prom: Prometheus, lane: str, timeout: float = BASELINE_TIMEOUT
     deadline = time.monotonic() + timeout
     previous = None
     previous_blockers = None
+    retrying = False
     while True:
-        current = snapshot(prom, lane)
+        try:
+            current = snapshot(prom, lane)
+        except CommandError as exc:
+            if not transient_kube_read(exc) or time.monotonic() >= deadline:
+                raise
+            if not retrying:
+                print("Kubernetes status temporarily unavailable. Retrying.", flush=True)
+            retrying = True
+            time.sleep(5)
+            continue
+        retrying = False
         peak = max(peak, current.ready)
         if previous is not None:
             describe_changes(lane, previous, current)
@@ -389,17 +410,28 @@ def watch_load(prom: Prometheus, lane: str, job: str, initial: Snapshot,
                timeout: float) -> tuple[int, dict]:
     peak, previous = initial.ready, initial
     deadline = time.monotonic() + timeout
+    retrying = False
     while True:
-        current = snapshot(prom, lane)
-        describe(current)
-        peak = max(peak, current.ready)
-        describe_changes(lane, previous, current)
-        previous = current
-        state = kubectl_json("-n", lane, "get", "job", job, KUBE_TIMEOUT).get("status", {})
-        if state.get("succeeded"):
-            summary = parse_summary(job_logs(lane, job))
-            if summary and summary.get("requests"):
-                return peak, summary
+        try:
+            current = snapshot(prom, lane)
+            describe(current)
+            peak = max(peak, current.ready)
+            describe_changes(lane, previous, current)
+            previous = current
+            state = kubectl_json("-n", lane, "get", "job", job, KUBE_TIMEOUT).get("status", {})
+            if state.get("succeeded"):
+                summary = parse_summary(job_logs(lane, job))
+                if summary and summary.get("requests"):
+                    return peak, summary
+        except CommandError as exc:
+            if not transient_kube_read(exc) or time.monotonic() >= deadline:
+                raise
+            if not retrying:
+                print("Kubernetes status temporarily unavailable. Load continues.", flush=True)
+            retrying = True
+            time.sleep(5)
+            continue
+        retrying = False
         if state.get("succeeded") or state.get("failed") or time.monotonic() >= deadline:
             raise CommandError(f"live load failed or timed out. "
                                f"See `kubectl -n {lane} logs job/{job}`.")

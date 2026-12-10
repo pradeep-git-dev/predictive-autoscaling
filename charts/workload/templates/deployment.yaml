@@ -57,11 +57,14 @@ spec:
             httpGet: {path: /readyz, port: http}
             # Short period: readiness detection is part of the scaling lag being measured.
             periodSeconds: 2
-            failureThreshold: 1
+            timeoutSeconds: 3
+            # A single slow probe during a CPU burst should not remove a serving endpoint.
+            failureThreshold: 2
             successThreshold: 1
           livenessProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 10
+            timeoutSeconds: 3
             failureThreshold: 3
           resources:
             {{- toYaml .Values.app.resources | nindent 12 }}

@@ -84,6 +84,12 @@ def test_rendered_prometheus_scaler_rejects_missing_and_stale_metrics(
     )
     documents = [obj for obj in yaml.safe_load_all(rendered.stdout) if obj]
     manifests = {obj["kind"]: obj for obj in documents}
+    workload = next(obj for obj in documents
+                    if obj["kind"] == "Deployment" and obj["metadata"]["name"] == "demo-api")
+    container = workload["spec"]["template"]["spec"]["containers"][0]
+    assert container["readinessProbe"]["timeoutSeconds"] == 3
+    assert container["readinessProbe"]["failureThreshold"] == 2
+    assert container["livenessProbe"]["timeoutSeconds"] == 3
     scrapes = {obj["metadata"]["name"]: obj["spec"]["endpoints"][0]["interval"]
                for obj in documents if obj["kind"] == "ServiceMonitor"}
     live = preset.startswith("linear")

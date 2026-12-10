@@ -152,6 +152,36 @@ def test_port_forward_rejects_an_unrelated_listener(monkeypatch):
         pytest.fail("a conflicting listener must not be treated as our forward")
 
 
+def test_watch_load_keeps_job_running_on_transient_kube_read(monkeypatch, capsys):
+    current = state(ready=3)
+    errors = iter([CommandError("command failed\nClient.Timeout exceeded while awaiting headers"),
+                   CommandError("command failed\ncontext deadline exceeded")])
+    pauses = []
+
+    def sample(*_):
+        error = next(errors, None)
+        if error:
+            raise error
+        return current
+
+    monkeypatch.setattr(live, "snapshot", sample)
+    monkeypatch.setattr(live, "kubectl_json", lambda *_: {"status": {"succeeded": 1}})
+    monkeypatch.setattr(live, "job_logs", lambda *_: 'PAS_SUMMARY {"requests": 100}')
+    monkeypatch.setattr(live.time, "sleep", pauses.append)
+    assert live.watch_load(None, "lane-b", "load", state(), 30) == (3, {"requests": 100})
+    assert pauses == [5, 5]
+    assert capsys.readouterr().out.count("Load continues.") == 1
+
+
+def test_nontransient_kube_read_errors_still_fail(monkeypatch):
+    def sample(*_):
+        raise CommandError("command failed: kubectl --request-timeout=10s\nForbidden")
+
+    monkeypatch.setattr(live, "snapshot", sample)
+    with pytest.raises(CommandError, match="Forbidden"):
+        live.watch_load(None, "lane-b", "load", state(), 30)
+
+
 def test_dashboard_uses_installed_capacity_and_labels_forecast_issue_time():
     root = Path(__file__).resolve().parents[1]
     dashboard = json.loads((root / "k8s/monitoring/dashboards/predictive-autoscaling.json")
