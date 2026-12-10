@@ -9,6 +9,7 @@ import platform
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from pas import __version__
 from pas.config import DEFAULT_CONFIG, Config, ConfigError, load_config
@@ -238,7 +239,11 @@ def cmd_lane(cfg: Config, args: argparse.Namespace) -> None:
 
     if args.action == "deploy":
         window = cfg.windows_dir / f"{args.window}.json" if args.window else None
-        deploy_lane(cfg, args.lane, args.scaler, window=window, startup_delay=args.startup_delay)
+        from pas.experiments.live import validate_lane
+
+        validate_lane(cfg, args.lane)
+        scaler = args.scaler or cfg.lanes[args.lane].get("scaler", "hpa-default")
+        deploy_lane(cfg, args.lane, scaler, window=window, startup_delay=args.startup_delay)
     else:
         run(["kubectl", "-n", args.lane, "get", "deploy,hpa,scaledobject,pods", "-o", "wide"],
             check=False)
@@ -273,7 +278,7 @@ def cmd_live_load(cfg: Config, args: argparse.Namespace) -> None:
 def cmd_capacity(cfg: Config, args: argparse.Namespace) -> None:
     from pas.experiments.measure import capacity_test
 
-    guess = cfg.capacity.per_pod_rps
+    guess = cfg.lanes.get(args.lane, {}).get("per_pod_rps", cfg.capacity.per_pod_rps)
     steps = args.steps or [round(guess * f, 1) for f in (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2)]
     report = capacity_test(cfg, args.lane, steps, args.step_seconds, args.settle_seconds,
                            cfg.reports_dir)
@@ -288,7 +293,9 @@ def cmd_capacity(cfg: Config, args: argparse.Namespace) -> None:
 def cmd_lag(cfg: Config, args: argparse.Namespace) -> None:
     from pas.experiments.measure import measure_lag
 
-    delay = cfg.app.startup_delay_seconds if args.startup_delay is None else args.startup_delay
+    default = cfg.lanes.get(args.lane, {}).get("startup_delay_seconds",
+                                            cfg.app.startup_delay_seconds)
+    delay = default if args.startup_delay is None else args.startup_delay
     report = measure_lag(cfg, args.lane, delay, args.samples, cfg.reports_dir)
     print(f"\nscale-up to ready: mean {report['observed_mean_s']:.1f}s, "
           f"max {report['observed_max_s']:.1f}s (startup delay {delay}s)")
@@ -343,6 +350,16 @@ def cmd_analyze(cfg: Config, args: argparse.Namespace) -> None:
         for run_dir in sorted(p.parent for p in results.glob("*/timeseries.parquet")):
             plot_run(cfg, run_dir, out / "figures")
     print(f"\nwritten: {out / 'runs.csv'}, {out / 'summary.md'}")
+
+
+def cmd_benchmark(cfg: Config, args: argparse.Namespace) -> None:
+    from pas.experiments.benchmark import PROFILES, STRATEGIES, benchmark
+    from pas.experiments.live import live_run_id
+
+    out = args.out or cfg.reports_dir / "benchmarks" / live_run_id("run")
+    benchmark(cfg, args.lane, args.profiles or list(PROFILES),
+              args.strategies or list(STRATEGIES), args.repeats, args.peak_rps,
+              args.per_pod_rps, args.tail_seconds, out)
 
 
 def cmd_live_tools(cfg: Config, args: argparse.Namespace) -> None:
@@ -535,7 +552,7 @@ def build_parser() -> argparse.ArgumentParser:
     la = sub.add_parser("lane", help="deploy a scaler preset to a lane, or show its status")
     la.add_argument("action", choices=["deploy", "status"])
     la.add_argument("lane")
-    la.add_argument("--scaler", default="hpa-default", help="preset name from pas.yaml")
+    la.add_argument("--scaler", help="override the lane's scaler preset from pas.yaml")
     la.add_argument("--window", help="window name (predictive scalers in experiment mode)")
     la.add_argument("--startup-delay", type=int)
 
@@ -579,6 +596,18 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--results", default="experiments/results")
     a.add_argument("--baseline", default="hpa-tuned")
     a.add_argument("--plots", action="store_true", help="one figure per run")
+
+    bench = sub.add_parser("benchmark", help="compare the four live autoscaling strategies")
+    bench.add_argument("--lane", default="pas-bench", help="lane configuration to copy")
+    bench.add_argument("--profiles", nargs="+", choices=["ramp", "spike", "sustained"])
+    bench.add_argument("--strategies", nargs="+",
+                       choices=["static", "reactive", "predictive", "hybrid"])
+    bench.add_argument("--per-pod-rps", type=float, required=True,
+                       help="calibrated per-pod capacity")
+    bench.add_argument("--peak-rps", type=float, required=True, help="offered peak across all arms")
+    bench.add_argument("--repeats", type=int, default=1)
+    bench.add_argument("--tail-seconds", type=int, default=90)
+    bench.add_argument("--out", type=Path)
 
     sub.add_parser("init", help="start or verify kind and monitoring")
     sub.add_parser("down", help="stop kind while keeping cluster data")
@@ -630,6 +659,7 @@ HANDLERS = {"data": cmd_data, "train": cmd_train, "backtest": cmd_backtest, "inf
             "prometheus": cmd_forward, "lane": cmd_lane, "smoke": cmd_smoke,
             "capacity": cmd_capacity, "live-load": cmd_live_load,
             "lag": cmd_lag, "experiment": cmd_experiment, "analyze": cmd_analyze,
+            "benchmark": cmd_benchmark,
             "demo": cmd_demo, **dict.fromkeys(
                 ("init", "up", "down", "status", "watch", "reset", "dashboard"), cmd_live_tools)}
 
