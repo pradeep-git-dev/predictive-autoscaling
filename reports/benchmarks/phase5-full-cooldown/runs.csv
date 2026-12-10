@@ -1,0 +1,9 @@
+rep,status,lane,strategy,profile,initial_ready,peak_rps,per_pod_rps,max_replicas,work_units,load_seconds,tail_seconds,startup_delay_seconds,horizon_seconds,headroom,target_rps,cpu_target_percent,app_image,k6_image,stages
+1,interrupted,pas-bench-20261210-181329-175087000-1,static,spike,2.0,280.0,100.0,6.0,20.0,97.0,450.0,30.0,120.0,0.2,80.0,,pas/demo-api:dev-20261210171621,grafana/k6:2.2.0,"((15, 10), (1, 280.0), (25, 280.0), (1, 10), (55, 10))"
+1,pending,pas-bench-20261210-181329-175087000-2,reactive,spike,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-181329-175087000-3,predictive,spike,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-181329-175087000-4,hybrid,spike,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-181329-175087000-5,reactive,sustained,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-181329-175087000-6,predictive,sustained,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-181329-175087000-7,hybrid,sustained,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-181329-175087000-8,static,sustained,,,,,,,,,,,,,,,
