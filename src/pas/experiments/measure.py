@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import statistics
 import time
 from datetime import datetime
@@ -21,7 +22,7 @@ def choose_capacity(steps: list[dict[str, Any]], p95_ms: float, error_rate: floa
     best = 0.0
     for step in steps:
         ok = (step.get("p95_ms") is not None and step["p95_ms"] <= p95_ms
-              and (step.get("error_rate") or 0.0) <= error_rate
+              and step.get("error_rate") is not None and step["error_rate"] <= error_rate
               and step.get("achieved_rps", 0) >= 0.95 * step["rps"])
         if not ok:
             break
@@ -31,18 +32,23 @@ def choose_capacity(steps: list[dict[str, Any]], p95_ms: float, error_rate: floa
 
 def capacity_test(cfg: Config, lane: str, steps: list[float], step_seconds: int,
                   settle_seconds: int, out_dir: Path) -> dict[str, Any]:
-    deploy_lane(cfg, lane, "static", static_replicas=1, startup_delay=0)
+    if (not steps or any(not math.isfinite(rate) or rate <= 0 for rate in steps)
+            or steps != sorted(set(steps)) or not 0 <= settle_seconds < step_seconds):
+        raise CommandError("capacity needs increasing positive rates and 0 <= settle < hold")
+    values = deploy_lane(cfg, lane, "static", static_replicas=1, startup_delay=0)
+    wait_ready_replicas(lane, APP, 1, timeout_s=180)
     env = {"TARGET": f"http://{APP}.{lane}.svc", "STEPS": ",".join(f"{s:g}" for s in steps),
            "STEP_SECONDS": str(step_seconds), "SETTLE_SECONDS": str(settle_seconds)}
     run_id = time.strftime("capacity-%Y%m%d-%H%M%S")
     started = time.time()
     job = start_k6(cfg, namespace=lane, run_id=run_id, script="capacity.js", env=env)
     res = finish_k6(lane, job, started, timeout_s=len(steps) * (step_seconds + 10) + 600)
-    if not res.summary:
+    if not res.ok or not res.summary:
         raise CommandError(f"capacity test produced no summary; see `kubectl -n {lane} logs "
                            f"job/{job}`")
     capacity = choose_capacity(res.summary["steps"], cfg.slo.p95_latency_ms, cfg.slo.error_rate)
-    report = {"run_id": run_id, "lane": lane, "work_units": cfg.app.work_units,
+    report = {"run_id": run_id, "lane": lane, "work_units": values["app"]["workUnits"],
+              "step_seconds": step_seconds, "settle_seconds": settle_seconds,
               "slo": {"p95_latency_ms": cfg.slo.p95_latency_ms, "error_rate": cfg.slo.error_rate},
               "per_pod_rps": capacity, **res.summary}
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -79,8 +85,8 @@ def _breakdown(pod: dict[str, Any]) -> dict[str, float | None]:
 def measure_lag(cfg: Config, lane: str, startup_delay: int, samples: int,
                 out_dir: Path) -> dict[str, Any]:
     """Scale +1 replica `samples` times and time each step until the new pod is Ready."""
-    deploy_lane(cfg, lane, "off", startup_delay=startup_delay)
-    base = cfg.capacity.min_replicas
+    values = deploy_lane(cfg, lane, "off", startup_delay=startup_delay)
+    base = values["scaler"]["minReplicas"]
     scale = ["kubectl", "-n", lane, "scale", f"deployment/{APP}"]
     run([*scale, f"--replicas={base}"])
     wait_ready_replicas(lane, APP, base, timeout_s=900)

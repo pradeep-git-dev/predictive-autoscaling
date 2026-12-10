@@ -110,10 +110,11 @@ def _window_path(cfg: Config, name: str) -> Path:
 
 def reset_lane(cfg: Config, lane: str, startup_delay: int, quiet_seconds: int) -> None:
     """Remove the scaler, return to min replicas and let the lane sit idle."""
-    deploy_lane(cfg, lane, "off", startup_delay=startup_delay)
+    values = deploy_lane(cfg, lane, "off", startup_delay=startup_delay)
+    minimum = values["scaler"]["minReplicas"]
     run(["kubectl", "-n", lane, "scale", f"deployment/{APP}",
-         f"--replicas={cfg.capacity.min_replicas}"])
-    wait_ready_replicas(lane, APP, cfg.capacity.min_replicas, timeout_s=900)
+         f"--replicas={minimum}"])
+    wait_ready_replicas(lane, APP, minimum, timeout_s=900)
     if quiet_seconds > 0:
         print(f"quiet period {quiet_seconds}s ...", flush=True)
         time.sleep(quiet_seconds)

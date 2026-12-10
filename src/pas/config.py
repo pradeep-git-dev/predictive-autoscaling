@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -270,6 +271,41 @@ def load_config(path: str | Path = DEFAULT_CONFIG) -> Config:
         if preset["mode"] == "predictive" and "model" not in preset:
             raise ConfigError(f"scalers.{name}: predictive presets need a model")
 
+    lanes = dict(raw.get("lanes", {}))
+    for lane, settings in lanes.items():
+        if not isinstance(lane, str) or not re.fullmatch(
+            r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?", lane
+        ):
+            raise ConfigError(f"invalid workload namespace {lane!r}")
+        if not isinstance(settings, dict):
+            raise ConfigError(f"lanes.{lane} must be a mapping")
+        if "scaler" in settings and (not isinstance(settings["scaler"], str)
+                                     or settings["scaler"] not in scalers):
+            raise ConfigError(f"lanes.{lane}.scaler must name a scaler preset")
+        for key in ("min_replicas", "max_replicas", "work_units", "live_horizon_seconds"):
+            value = settings.get(key, 1)
+            if type(value) is not int or value < 1:
+                raise ConfigError(f"lanes.{lane}.{key} must be a positive integer")
+        if settings.get("min_replicas", capacity.min_replicas) > settings.get(
+            "max_replicas", capacity.max_replicas
+        ):
+            raise ConfigError(f"lanes.{lane}: min_replicas cannot exceed max_replicas")
+        if "startup_delay_seconds" in settings:
+            delay = settings["startup_delay_seconds"]
+            if type(delay) is not int or delay < 0:
+                raise ConfigError(f"lanes.{lane}.startup_delay_seconds must be nonnegative")
+        if "per_pod_rps" in settings:
+            rate = settings["per_pod_rps"]
+            if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
+                raise ConfigError(f"lanes.{lane}.per_pod_rps must be finite and positive")
+        if "app_image" in settings:
+            image = settings["app_image"]
+            if not isinstance(image, dict) or not all(
+                isinstance(image.get(key), str) and image[key].strip()
+                for key in ("repository", "tag")
+            ):
+                raise ConfigError(f"lanes.{lane}.app_image needs a repository and tag")
+
     return Config(
         root=root,
         trace=trace,
@@ -279,7 +315,7 @@ def load_config(path: str | Path = DEFAULT_CONFIG) -> Config:
         forecast=forecast,
         windows=windows,
         scalers=scalers,
-        lanes=dict(raw.get("lanes", {})),
+        lanes=lanes,
         backtest=backtest,
         cluster=cluster,
         raw=raw,

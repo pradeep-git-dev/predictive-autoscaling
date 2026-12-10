@@ -120,6 +120,15 @@ scalers:
 lanes:
   lane-a: {node_pool: app}
   lane-b: {node_pool: appb}
+  pas-bench: {node_pool: appb, min_replicas: 2, max_replicas: 6, startup_delay_seconds: 30}
+  pas-isolation:
+    node_pool: app
+    scaler: linear-live-only
+    min_replicas: 1
+    max_replicas: 6
+    per_pod_rps: 60
+    live_horizon_seconds: 90
+    startup_delay_seconds: 30
 
 backtest:
   stride_minutes: 5
