@@ -16,6 +16,16 @@ reports/backtest/*.csv
 # Local state written by `pas` (cluster names, image tags)
 .pas/
 
+# Local agent context and presentation notes
+/AGENTS.md
+/PROJECT.md
+/PROGRESS.md
+/DEMO.md
+/DEMO_GUIDE.md
+/VIVA.md
+/.agents/
+/.codex/
+
 # Terraform
 infra/terraform/.terraform/
 infra/terraform/*.tfstate

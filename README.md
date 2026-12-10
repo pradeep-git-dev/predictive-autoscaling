@@ -1,305 +1,213 @@
-# Predictive Kubernetes Autoscaling
+# Predictive Autoscaling for Kubernetes
 
-A predictive autoscaling system that monitors application traffic, forecasts future resource demand, and dynamically adjusts Kubernetes replicas using KEDA and the Kubernetes Horizontal Pod Autoscaler (HPA).
+PAS is a local Kubernetes lab for testing whether a short-term demand forecast can help an autoscaler start pods early enough to serve additional traffic. Kubernetes can request new pods quickly, but scheduling, startup, and readiness take time. This project lets you watch that delay, compare four scaling strategies under the same load, and measure the tradeoff between latency and the number of replicas you run.
 
-The project demonstrates an end-to-end autoscaling control loop using a containerized application, a Python forecasting service, Prometheus monitoring, KEDA, and Kubernetes.
+The default demo sends real HTTP requests to a Go service, forecasts demand with Linear Regression, and uses KEDA and the Kubernetes Horizontal Pod Autoscaler (HPA) to scale it. Run the demo without a cloud account, a training dataset, or a pre-trained model.
 
-## Overview
+## What you can do
 
-Traditional Kubernetes autoscaling commonly reacts to resource utilization, such as CPU usage. This project introduces a predictive scaling approach by using forecasted request demand as an additional scaling signal.
-
-The system:
-
-1. Generates application traffic using k6.
-2. Collects application and infrastructure metrics.
-3. Uses a forecasting service to estimate future request demand.
-4. Exposes predicted request rate as a Prometheus metric.
-5. Uses KEDA to connect Prometheus metrics to Kubernetes autoscaling.
-6. Uses HPA to adjust the number of application replicas.
-
-The live demo defaults to forecast-only scaling and also supports a hybrid mode with CPU-based fallback. The in-cluster Linear Regression forecaster uses a 180-second observation window and a 120-second forecast horizon.
-
-## Guided local demo
-
-With Docker running and kind, kubectl, and Helm installed, use an activated Python environment:
-
-```sh
-python -m pip install -e '.[dev]'
-pas demo live --lane lane-b
-```
-
-In another terminal, run `pas dashboard --lane lane-b` for the Grafana URL and Headlamp navigation. The demo pauses before starting traffic, then displays actual RPS, forecast peaks, pod readiness, and HPA changes through scale-down. Use `--yes` for unattended execution or `--mode hybrid` for CPU fallback. See [DEMO.md](DEMO.md) for setup, the presentation script, and reset steps.
-
-Phase 2 kind validation observed forecast-only scaling from two to six ready replicas, hybrid CPU fallback from six to nine during a forecast outage, and automatic scale-down to two after recovery. A proactive performance advantage over reactive scaling has yet to be established.
+- Run a guided demo that starts at two ready pods, generates traffic, and waits for automatic scale-down.
+- Give each workload a namespace, scaling strategy, replica limits, and a capacity estimate.
+- Watch traffic, forecasts, and readiness in Grafana, Prometheus, Headlamp, or the terminal.
+- Compare static, CPU HPA, forecast-only, and hybrid scaling with the same k6 traffic profiles.
+- Evaluate Linear Regression against a last-value baseline using the same future observation timestamps.
 
 ## Architecture
 
-```text
-                 Traffic Generator
-                       |
-                       | k6
-                       v
-                 Demo API
-                       |
-              Application Metrics
-                       |
-                       v
-                  Prometheus
-                       |
-          +------------+------------+
-          |                         |
-          v                         v
-    Infrastructure             Forecasting
-       Metrics                   Service
-          |                         |
-          |                    Predicted RPS
-          |                         |
-          +------------+------------+
-                       |
-                       v
-                      KEDA
-                       |
-                       v
-              Kubernetes HPA
-                       |
-                       v
-                Demo API Pods
-                       |
-             Replica Count Changes
+```mermaid
+flowchart LR
+    K6[k6 load generator] -->|HTTP requests| App[Go application pods]
+    App -->|Request counters and latency| Prom[Prometheus]
+    Prom -->|Recent request rate| FC[Python FastAPI forecaster]
+    FC -->|Forecast and timestamps| Prom
+    Prom -->|Eligible peak demand| KEDA[KEDA external metrics]
+    KEDA --> HPA[Kubernetes HPA]
+    CPU[Metrics Server] -->|CPU utilization in reactive or hybrid mode| HPA
+    HPA -->|Desired replicas| App
+    Prom --> Grafana[Grafana dashboards]
+    App -->|Status from the Kubernetes API| Headlamp[Headlamp or kubectl]
 ```
 
-## Technology Stack
+| Component | Role |
+| --- | --- |
+| Docker, kind, and Helm | Run and package the local Kubernetes cluster, platform services, and workload deployments. |
+| Go demo API | Serves `/work`, exports Prometheus metrics, and simulates the startup delay through its readiness probe. |
+| k6 | Creates repeatable HTTP traffic and records latency, errors, and dropped iterations. |
+| Prometheus | Scrapes application counters, forecaster metrics, and Kubernetes state. |
+| Python, NumPy, and FastAPI | Fit the live forecast and expose readiness, the prediction, and its timestamps. |
+| KEDA and HPA | KEDA supplies the forecast as an external metric. HPA owns the replica count. |
+| Metrics Server | Supplies the CPU measurements used by CPU HPA and hybrid scaling. |
+| Grafana and Headlamp | Show telemetry over time and the current Kubernetes objects, respectively. |
 
-| Component | Technology | Purpose |
-|---|---|---|
-| Application | Go | Demo API workload |
-| Forecasting | Python | Predict future request demand |
-| Forecasting model | Linear Regression for live traffic, seasonal naive and other models for replay | Generate request-rate predictions |
-| Containerization | Docker | Package application components |
-| Kubernetes | kind | Local Kubernetes cluster |
-| Autoscaling | KEDA + HPA | Scale application replicas |
-| Monitoring | Prometheus | Collect and query metrics |
-| Visualization | Grafana | Display monitoring dashboards |
-| Infrastructure metrics | cAdvisor, kube-state-metrics | Monitor containers and Kubernetes resources |
-| Load testing | k6 | Generate and replay traffic |
-| Cluster GUI | Headlamp | Inspect deployments, pods, and cluster resources |
-| Deployment | Helm | Configure and deploy Kubernetes resources |
+### From a request to a ready pod
 
-## How It Works
-
-### 1. Traffic Generation
-
-k6 sends HTTP requests to the demo API. The guided live workload ramps arrival rates directly. Historical replay uses trace windows for controlled experiments.
-
-### 2. Metrics Collection
-
-Prometheus collects metrics from the application and Kubernetes infrastructure.
-
-The monitoring stack includes:
-
-- Application request metrics
-- Container CPU and resource metrics
-- Kubernetes deployment and pod metrics
-- Forecasting service metrics
-
-### 3. Demand Forecasting
-
-The Python forecasting service analyzes available request history and generates future request-rate predictions.
-
-Live mode fits a linear regression to recent Prometheus observations. Replay supports a seasonal-naive baseline and additional forecasting models.
-
-The service exposes its prediction through the Prometheus metric:
-
-```promql
-pas_predicted_rps{lane="lane-b",model="linear"}
+```mermaid
+flowchart TD
+    A[k6 sends traffic] --> B[Prometheus scrapes the application]
+    B --> C[Forecaster estimates demand over the next 120 seconds]
+    C --> D{Forecast and source scrape fresh?}
+    D -->|Yes| E[KEDA supplies the forecast peak]
+    D -->|No| F[External metric unavailable]
+    E --> G[HPA evaluates the replica target]
+    F --> G
+    G --> H[Deployment starts or removes pods]
+    H --> I[Pods pass readiness and receive traffic]
+    I --> B
 ```
 
-The forecasting API also provides:
+The default Linear Regression model fits a line to a 180-second window of recent observations on a 15-second grid. Each observation is a trailing one-minute request rate. The model predicts eight points covering the next 120 seconds, clips negative values to zero, and publishes the peak. It refreshes every ten seconds. Prometheus scrapes the workload and forecaster every five seconds.
 
-- `/healthz` — health check
-- `/forecast` — forecast results
+For the default live lane, the calibrated capacity is 100 requests per second (RPS) per pod. The 20% headroom yields an effective target of **80 RPS per pod**. With an eligible peak forecast of 240 RPS, the nominal calculation is `ceil(240 / 80) = 3` pods. HPA uses an external `AverageValue` target and applies the configured 2–20 bounds, its own tolerance and rate limits, and a 300-second scale-down stabilization window. In hybrid mode HPA also evaluates CPU and uses the larger recommendation when both metrics are available.
 
-### 4. Predictive Autoscaling
+The external query checks that the forecaster pod is ready, its scrape is healthy, and both the forecast and its source observation are at most 45 seconds old. An eligible zero is valid. An unavailable external metric blocks forecast-driven decisions, and a healthy CPU metric can still drive a scale-up in hybrid mode.
 
-KEDA monitors the Prometheus metric and makes it available to Kubernetes HPA as an external scaling metric.
+## Install and run locally
 
-The current configuration uses:
+### Prerequisites
 
-- Prometheus-based predicted request demand
-- CPU utilization as an additional scaling signal in hybrid mode
-- Minimum replicas: 2
-- Maximum replicas: 20
-- Live KEDA target: 80 RPS per replica after headroom
-- Scale-down stabilization window: 300 seconds
+- Git and Python 3.11 or newer.
+- Docker Desktop, or Docker Engine on Linux, running with enough resources for the five-node kind cluster. The local test setup used 10 Docker CPUs and about 8 GiB of Docker memory.
+- kind v0.33.0 or newer for the repository's pinned node image, plus `kubectl` and Helm. Use a kubectl version compatible with the Kubernetes version in [the kind configuration](infra/kind/cluster.yaml).
+- Network access for Python packages, charts, and container images on the first install.
+- Optional [Headlamp](https://headlamp.dev/) for a graphical Kubernetes view. The demo runs k6 and the Go service in containers.
 
-### 5. Kubernetes Scaling
+Start Docker, then run from a terminal:
 
-The Kubernetes HPA evaluates the available scaling metrics and adjusts the desired number of demo API replicas.
-
-When demand increases, Kubernetes creates additional pods. When demand decreases, replicas can scale down according to the configured stabilization policy.
-
-## Project Workflow
-
-```text
-1. Start the Kubernetes environment
-             |
-2. Deploy application and monitoring components
-             |
-3. Generate traffic using k6
-             |
-4. Collect metrics using Prometheus
-             |
-5. Forecast future request demand
-             |
-6. Expose predicted RPS to Prometheus
-             |
-7. KEDA reads the external metric
-             |
-8. HPA calculates the desired replica count
-             |
-9. Kubernetes scales the application
-             |
-10. Observe the results in Headlamp and Grafana
-```
-
-## Running the Smoke Test
-
-Activate the Python virtual environment from the project root:
-
-```bash
+```sh
+git clone https://github.com/pradeep-git-dev/predictive-autoscaling.git
+cd predictive-autoscaling
+python3 -m venv .venv
 source .venv/bin/activate
+python -m pip install -e '.[dev]'
+
+pas init
+pas up --lane lane-b
+pas status --lane lane-b
 ```
 
-Run the end-to-end smoke test:
+On Windows PowerShell, create the environment with `py -3 -m venv .venv` and activate it with `.venv\Scripts\Activate.ps1`. Run the remaining `python` and `pas` commands from the repository root.
 
-```bash
-pas smoke
+`pas init` creates or starts the local kind cluster and verifies KEDA and monitoring. The default kubectl context is `kind-pas`. The first `pas up` builds or loads the application and forecaster images, deploys the lane, and waits for two ready pods and an eligible idle forecast. Fresh Prometheus targets need time to accumulate observations. A healthy idle status shows `2/2/2` current/desired/ready and `HPA forecast available (ValidMetricFound)`.
+
+### Watch and generate traffic
+
+Open each monitoring command in its own terminal, with the environment activated:
+
+```sh
+pas dashboard --lane lane-b     # Grafana, localhost:3000 by default
+pas prometheus                  # Prometheus, localhost:9090 by default
+pas watch --lane lane-b         # Live CLI status
 ```
 
-The smoke test exercises the autoscaling workflow and verifies that the major components are connected.
+Open the URLs printed by the commands. Grafana's local sign-in details appear in its terminal. In Headlamp Desktop, select `kind-pas`, then **Workloads → Deployments → lane-b → demo-api**. Watch **Desired** and **Ready** separately.
 
-It checks:
+Run the guided demo in another terminal:
 
-- k6 traffic replay
-- Kubernetes metrics-server
-- HPA external metrics
-- KEDA ScaledObject readiness
-- Application request metrics
-- k6 metrics
-- kube-state-metrics
-- cAdvisor container metrics
-- Forecasting service metrics
-- Application replica scaling
-
-A successful run ends with:
-
-```text
-all checks passed: the control loop is wired up end to end
+```sh
+pas demo live --lane lane-b
 ```
 
-## Monitoring and Visualization
+Press Enter at the prompt to start load, or add `--yes` for unattended operation. Watch Actual RPS, Predicted peak, and Replica changes. HPA requests new pods, and they begin serving after their readiness checks pass. When traffic falls, the demo waits for HPA to return to two ready pods. Allow about 10–12 minutes once the platform is warm.
 
-### Prometheus
-
-Open:
-
-http://localhost:9091
-
-Example query:
-
-```promql
-max(pas_predicted_rps{lane="lane-b",model="linear"})
+```sh
+pas reset --lane lane-b        # Stop active guided load and wait for baseline
+pas down                       # Stop kind nodes and preserve local cluster data
 ```
 
-This query displays the predicted request rate for the application lane.
+Stop Grafana, Prometheus, and watch terminals with Ctrl+C. To resume the cluster, start Docker if needed and run `pas up --lane lane-b`. To rebuild images after changing the Go application or the forecaster, run `pas build` while the kind cluster is up and then redeploy.
 
-### Grafana
+### Grafana during the live ramp
 
-Open:
+![Grafana shows rising arrivals and a 415 RPS forecast while two of five desired pods are ready.](docs/media/grafana-live-demo.png)
 
-http://localhost:3000
+In the same run, Headlamp showed all six replicas ready in the isolated fresh test cluster.
 
-Use Grafana dashboards to inspect application and infrastructure metrics.
+![Headlamp shows the lane-b deployment with six desired, ready, and available replicas.](docs/media/headlamp-live-demo.png)
 
-**Note:** Select the `lane-a` namespace in dashboards that provide a namespace filter.
+## Workloads and scaling modes
 
-### Headlamp
+A lane in [pas.yaml](pas.yaml) is a workload namespace. The chart, k6 target, Prometheus queries, forecasts, and HPAs are scoped to that namespace. The included `pas-isolation` lane uses different replica limits, capacity, and horizon. For example:
 
-Headlamp provides a graphical view of Kubernetes resources.
+```sh
+pas lane deploy pas-isolation
+pas status --lane pas-isolation
+```
 
-Use it to inspect:
+| Strategy | Lane preset | Behavior |
+| --- | --- | --- |
+| Static | `static` | Pins the replica count. The benchmark pins it to the common starting minimum. |
+| CPU HPA | `hpa-tuned` | Targets 50% CPU utilization relative to pod CPU requests. |
+| Predictive-only | `linear-live-only` | Uses the forecast as the sole scaling metric. |
+| Hybrid | `linear-live` | Evaluates both the forecast and CPU. |
 
-- Deployments
-- Pods
-- Replica counts
-- Pod readiness
-- Kubernetes nodes
-- KEDA resources
+For example, `pas lane deploy pas-isolation --scaler hpa-tuned` selects CPU HPA. When switching an existing lane between native HPA and KEDA, deploy it with `--scaler off` first. The guided demo accepts `--mode hybrid`.
 
-For autoscaling demonstrations, inspect:
+Lane settings include `min_replicas`, `max_replicas`, `per_pod_rps`, `live_horizon_seconds`, and `scaler`. The horizon must be a multiple of the forecast step. A custom image set through `app_image.repository` and `app_image.tag` must be pullable by the cluster and implement the chart's port 8080, `/work`, `/healthz`, `/readyz`, and `/metrics` contract. Recalibrate capacity for a different application or machine.
 
-`Workloads → Deployments → lane-a → demo-api`
+## Reproduce the benchmarks
 
-The Pods view shows the individual application instances, while the Deployment view shows desired, ready, up-to-date, and available replicas.
+Run comparisons with other load generators idle. kind workers share the same Docker host resources.
 
-## Demonstration Results
+```sh
+pas capacity --lane pas-bench --steps 100 150 200 250 300 400 --step-seconds 60 --settle-seconds 10
+pas benchmark --per-pod-rps 100 --peak-rps 280 --tail-seconds 70
+```
 
-During a successful smoke-test run, the system demonstrated:
+Use `--profiles spike sustained --tail-seconds 450` to observe a longer cooldown, or `--repeats 2` for repeated trials. The report includes latency, failures, dropped iterations, replica-hours, scale timing, pod readiness delay, utilization, shortfall, excess capacity, and forecast errors. Benchmark runs create fresh namespaces, keep their measured data, and remove the workloads after collection.
 
-| Verification | Result |
-|---|---|
-| k6 traffic replay | Passed |
-| Metrics-server CPU metrics | Passed |
-| KEDA ScaledObject | Ready |
-| HPA external metric | Available |
-| Application request metrics | Available |
-| Prometheus forecast metric | Available |
-| Kubernetes replica scaling | Passed |
+### Measured local results
 
-A verified deployment snapshot showed:
+This matrix used two initial replicas, 100 RPS calibrated capacity per pod, a 280 RPS offered peak, and a 70-second observation tail. The 12 runs sent **281,548 HTTP requests** with zero errors and zero dropped iterations. Times below are client P95 in milliseconds.
 
-| Deployment metric | Value |
-|---|---:|
-| Desired replicas | 11 |
-| Ready replicas | 11 |
-| Up-to-date replicas | 11 |
-| Available replicas | 11 |
+| Profile | Static | CPU HPA | Predictive-only | Hybrid |
+| --- | ---: | ---: | ---: | ---: |
+| Gradual ramp | 847.54 | 283.99 | 82.52 | 168.62 |
+| Sudden spike | 523.04 | 188.99 | 182.20 | 212.86 |
+| Sustained traffic | 442.91 | 127.64 | 121.77 | 88.93 |
 
-The HPA reported scale-up events from 4 to 8 and then 11 replicas in a successful test run.
+Predictive-only had lower ramp P95 than CPU HPA in both run orders. It also scaled later and used more replica-hours. None of the autoscaling strategies added ready capacity before the short spike ended. On 432 matched targets, LastValue had lower MAE and RMSE than Linear Regression (120.69 and 151.29 RPS versus 137.74 and 162.26 RPS). The forecast comparison uses observations available at each issue time and scores both models against the same future observations.
 
-This confirms that the Kubernetes autoscaling control loop operated successfully. The configured HPA uses both the Prometheus external metric and CPU utilization, so the observed scaling should not be attributed exclusively to forecasting.
+The [Phase 5 isolation check](reports/benchmarks/phase5-isolation/report.md) reproduced errors and drops even with the smaller workload running alone. The full-cooldown repeat was stopped before any arm completed.
 
-## Key Features
+See the [full matrix](reports/benchmarks/phase4-local/report.md), [ramp repeat](reports/benchmarks/phase4-repeat/report.md), and [capacity calibration](reports/capacity.json). These local trials show tradeoffs. They do not establish a generally superior strategy.
 
-- Predictive request-demand estimation
-- Prometheus-based metric collection
-- Hybrid predictive and CPU-based autoscaling
-- KEDA integration with Kubernetes HPA
-- Automated traffic generation using k6
-- Kubernetes workload monitoring
-- Grafana dashboards for metric visualization
-- Headlamp GUI for inspecting cluster resources
-- Automated end-to-end smoke testing
+## Repository map
 
-## Current Limitations
+| Path | Contents |
+| --- | --- |
+| [app/](app/) | Go workload and unit tests |
+| [src/pas/](src/pas/) | CLI, forecaster, models, scaling policy, and experiment tools |
+| [charts/workload/](charts/workload/) | Workload, monitors, native HPA, and KEDA configuration |
+| [infra/](infra/) | kind configuration and optional AKS Terraform |
+| [k8s/monitoring/](k8s/monitoring/) | Platform chart values and Grafana dashboard definitions |
+| [loadgen/](loadgen/) | k6 live, capacity, and historical replay scripts |
+| [reports/](reports/) | Recorded benchmark and calibration results |
+| [tests/](tests/) | Python regression tests |
+| [docs/](docs/) | Architecture, operations, and research notes |
 
-- The live model uses linear regression, which can lag abrupt ramps or overpredict as a burst levels off.
-- The environment is designed for local Kubernetes experimentation using kind.
-- Scaling decisions depend on the configured metrics, thresholds, and HPA policies.
-- Operational validation covers a local kind cluster and controlled traffic patterns.
+## Troubleshooting
 
-## Future Improvements
+| Symptom | What to check |
+| --- | --- |
+| Docker is unavailable | Start Docker and run `docker info`, then retry `pas init`. |
+| kubectl context mismatch | Run `kubectl config use-context kind-pas` for the default configuration. |
+| Fresh forecast is unavailable | Check `pas status --lane lane-b` and `kubectl -n lane-b logs deploy/demo-api-forecaster --tail=30`. New targets and restarted clusters may need several minutes to build usable history. |
+| HPA forecast unavailable | Run `kubectl -n lane-b describe hpa keda-hpa-demo-api` and `kubectl -n keda logs deploy/keda-operator --tail=30`. Check forecast and source ages. |
+| Grafana port is occupied | Use `pas dashboard --lane lane-b --port 3001`. |
+| Replicas stay high after the load | Check `pas watch --lane lane-b` and wait through the 300-second stabilization window. |
+| Pod probes and cluster requests time out | Check `docker ps` for another running kind cluster and review resource use with `docker stats`. Run only the demo cluster while comparing workloads. |
+| A load job is already active | Let it finish, or use `pas reset --lane lane-b` for a guided job. |
 
-- Evaluate advanced time-series forecasting models.
-- Compare reactive and predictive autoscaling performance.
-- Measure scaling response time and resource utilization.
-- Evaluate prediction accuracy using forecasting metrics.
-- Test the system under different workload patterns.
-- Improve forecast-aware scaling policies.
-- Extend deployment to a cloud Kubernetes environment.
+## Development checks
 
-## Conclusion
+```sh
+python -m pytest
+ruff check src tests
+(cd app && go test ./...)    # Go toolchain version is specified in app/go.mod
+helm lint charts/workload --set app.image.repository=pas/demo-api --set app.image.tag=local
+git diff --check
+```
 
-This project demonstrates how predictive workload estimation can complement traditional reactive Kubernetes autoscaling.
+## Limitations and future work
 
-By integrating a forecasting service, Prometheus, KEDA, and Kubernetes HPA, the system connects workload prediction with real infrastructure scaling decisions and provides observable evidence of the complete control loop.
+This is an experimental system. The live model sees only recent request rates and cannot anticipate an unannounced burst. The rate window smooths sharp changes, forecast peaks can overestimate demand, and warm-up can delay use of new pods. A namespace isolates telemetry and control, while kind workloads compete for host resources. The benchmarks use a synthetic application and a limited number of local trials. Useful follow-up work includes more repetitions on representative workloads, longer cooldown observations, and sizing capacity on the deployment hardware.
