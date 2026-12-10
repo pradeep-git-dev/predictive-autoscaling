@@ -1,0 +1,3 @@
+profile,strategy,p95_ms,p99_ms,replica_hours,shortfall_replica_seconds,runs,p95_ms_vs_reactive,p99_ms_vs_reactive,replica_hours_vs_reactive,shortfall_replica_seconds_vs_reactive
+ramp,predictive,144.63071055,204.61298008999995,0.23944444444444443,79.0,1,-215.69327684999996,-350.80390697999997,0.034444444444444444,41.0
+ramp,reactive,360.32398739999996,555.4168870699999,0.205,38.0,1,0.0,0.0,0.0,0.0

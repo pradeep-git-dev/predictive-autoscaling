@@ -1,0 +1,61 @@
+{
+  "run_id": "capacity-20261210-105018",
+  "lane": "pas-bench",
+  "work_units": 20,
+  "slo": {
+    "p95_latency_ms": 300.0,
+    "error_rate": 0.01
+  },
+  "per_pod_rps": 100.0,
+  "steps": [
+    {
+      "rps": 100,
+      "requests": 5000,
+      "achieved_rps": 100,
+      "p95_ms": 3.92284819999999,
+      "p99_ms": 53.365457259999864,
+      "error_rate": 0
+    },
+    {
+      "rps": 150,
+      "requests": 7087,
+      "achieved_rps": 141.74,
+      "p95_ms": 5000.078419,
+      "p99_ms": 5000.951489,
+      "error_rate": 0.5470579935092422
+    },
+    {
+      "rps": 200,
+      "requests": 9911,
+      "achieved_rps": 198.22,
+      "p95_ms": 5000.757482,
+      "p99_ms": 5001.115536,
+      "error_rate": 0.8192916960952477
+    },
+    {
+      "rps": 250,
+      "requests": 10396,
+      "achieved_rps": 207.92,
+      "p95_ms": 5000.87069625,
+      "p99_ms": 5001.1674579,
+      "error_rate": 0.8789919199692189
+    },
+    {
+      "rps": 300,
+      "requests": 10077,
+      "achieved_rps": 201.54,
+      "p95_ms": 5000.3668488,
+      "p99_ms": 5000.9593866,
+      "error_rate": 0.9584201647315669
+    },
+    {
+      "rps": 400,
+      "requests": 10147,
+      "achieved_rps": 202.94,
+      "p95_ms": 5000.1835734,
+      "p99_ms": 5000.96021168,
+      "error_rate": 0.9525968266482704
+    }
+  ],
+  "dropped_iterations": 22058
+}

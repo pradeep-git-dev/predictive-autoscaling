@@ -22,7 +22,7 @@ The chart divides predicted RPS by calibrated sustainable per-pod RPS after head
 
 ## PAS V2 target
 
-Keep FastAPI responsible for forecasts and policy and KEDA/HPA responsible for replica changes. Add recent-data linear regression for the live demo, then validate reactive fallback and replica behavior. The guided k6/Grafana/Headlamp demo is implemented. Later phases cover optional LightGBM, independent workload configuration and reproducible benchmark reports. Keep research replay separate and retain useful optional models. The default demo must run locally and use real traffic and controller-driven scale-up and scale-down.
+Keep FastAPI responsible for forecasts and policy and KEDA/HPA responsible for replica changes. Linear Regression powers the guided local demo. Phase 4 adds independent workload settings and live benchmark reports. The historical replay and its existing models remain available.
 
 Phase 1 acceptance requires a configurable short-horizon forecast from actual Prometheus history, safe handling of incomplete and invalid observations, preservation of replay, and targeted tests. Cluster validation depends on the local runtime.
 
@@ -51,3 +51,9 @@ The guided baseline checks the HPA's current external forecast metric, including
 Startup checks the Prometheus and Grafana HTTP health endpoints through bounded, retried port forwards. After resuming kind, rollout status can briefly reflect pod state from before the kubelet restarted.
 
 The `pas-overview` Grafana dashboard uses `charts/workload/templates/forecast-rules.yaml` to read the installed capacity threshold, replica limits, model/mode, horizon and eligible forecast. The KEDA trigger and recording rule share the same PromQL helper. Forecast peaks are graphed at issue evaluation, and the forecaster API retains interval-end timestamps for individual predictions. HPA metric availability comes from kube-state-metrics. Headlamp uses the existing local kubeconfig.
+
+## Workloads and live benchmarks
+
+Each `lanes` entry represents one deployment in its own namespace. Lane settings can override the scaler preset, replica limits, sustainable RPS per pod, linear forecast horizon, startup delay, work units, node pool, and compatible application image. A live horizon must be a multiple of the preset's sample step. Services, scrapes, forecasts, scale targets, and k6 jobs use the namespace, so the same chart and Grafana dashboard work across lanes.
+
+`pas benchmark` runs the four existing strategies with a common workload and offered traffic, one arm at a time. Each arm starts in a fresh namespace at the same ready minimum. Static stays at that minimum. Kubernetes observations measure desired, running and ready replicas, and k6 records the start of arrivals and the request summary. The output includes a Markdown report, CSVs, and k6 logs. Forecast evaluation replays both Linear Regression and LastValue with past-only Prometheus observations and scores shared target timestamps.

@@ -88,3 +88,60 @@ The Phase 3 stabilization check used the normal 300-second scale-down window. Ea
 ```sh
 pas demo live --lane lane-b --yes --rates 10 100 230 230 10 --stage-seconds 40
 ```
+
+## Configure another workload
+
+Add a lane under `lanes` in `pas.yaml`. The included `pas-isolation` example sets its own
+pool, replica limits, capacity, forecast horizon, and startup delay. Use a separate namespace
+for each deployment. A lane's `scaler` names a preset: `static`, `hpa-tuned`,
+`linear-live-only`, or `linear-live` for hybrid. Set `min_replicas`, `max_replicas`,
+`per_pod_rps` and `live_horizon_seconds` per lane. The linear horizon must be a multiple
+of 15 seconds for the standard presets.
+
+```sh
+pas init
+pas lane deploy pas-isolation
+pas status --lane pas-isolation
+pas dashboard --lane pas-isolation --port 3001
+```
+
+When switching an existing lane between KEDA and a native HPA, first deploy it with
+`--scaler off`, then deploy the new preset. For the familiar guided Linear Regression demo,
+continue to use `pas demo live --lane lane-b`.
+
+## Benchmark the live scalers
+
+Use a calibration lane without other load. The calibration runs one pod, holds each level for
+60 seconds, and excludes its first ten seconds. Its result is saved to `reports/capacity.json`.
+
+```sh
+pas capacity --lane pas-bench --steps 100 150 200 250 300 400 \
+  --step-seconds 60 --settle-seconds 10
+pas benchmark --lane pas-bench --per-pod-rps 100 --peak-rps 280 --tail-seconds 70
+```
+
+The benchmark creates a fresh namespace per run and removes its Helm workload after collecting
+the results. It retains finished k6 Jobs temporarily under the existing TTL. All four strategies
+start at the same ready minimum with enough idle observations to evaluate both forecast models.
+Static stays at that minimum. The three profiles cover a gradual
+ramp, a short spike, and sustained load. The observation tail is shared across arms. It may end
+before the complete scale-down window. Avoid running other loads on the same local cluster
+during the comparison.
+
+Use `--profiles ramp --repeats 2` for repeated ramps or `--strategies predictive hybrid` for a
+focused follow-up. The output contains a Markdown report and CSVs for run metrics, comparisons
+with CPU HPA, and timestamp-matched forecast errors. Select a run's namespace in the existing
+Grafana dashboard to inspect its recorded telemetry. Compare the latency, capacity shortfall,
+and replica-hours together when deciding which policy suits a workload.
+
+The verified local matrix used 100 RPS per pod, a 280 RPS peak and a 70-second observation
+tail. It completed 281,548 requests with zero HTTP errors or drops. The
+[benchmark report](reports/benchmarks/phase4-local/report.md) contains per-run latency,
+replica-hours, CPU and memory, scale timing, shortfall, excess capacity, and forecast errors.
+The observation tail can end before HPA finishes downscaling. Use the guided demo to see
+the full return to baseline.
+
+To use a different application image, set the lane's `app_image` mapping with `repository`
+and `tag`. The image must be pullable by the cluster or loaded into kind. For the standard
+chart and k6 profiles, it must provide port 8080 with `/work`, `/metrics`, `/readyz` and
+`/healthz`, and expose the expected request counter and latency metrics.

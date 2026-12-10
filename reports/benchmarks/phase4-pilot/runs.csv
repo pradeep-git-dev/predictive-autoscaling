@@ -1,0 +1,13 @@
+rep,status,lane,strategy,profile,initial_ready,peak_rps,per_pod_rps,max_replicas,work_units,load_seconds,tail_seconds,startup_delay_seconds,horizon_seconds,headroom,target_rps,cpu_target_percent,app_image,k6_image,stages,started_at,load_end,measurement_end,requests,error_rate,dropped_iterations,p95_ms,p99_ms,peak_desired,peak_ready,replica_hours,shortfall_replica_seconds,excess_replica_seconds,first_scale_s,scale_vs_capacity_s,pod_ready_p95_s,pods_timed,cpu_request_fraction,cpu_request_fraction_samples,memory_working_set_mib,memory_working_set_mib_samples,forecast_pairs
+1,incomplete,pas-bench-20261210-110315-931936000-1,static,ramp,2.0,280.0,100.0,6.0,20.0,155.0,70.0,30.0,120.0,0.2,80.0,,pas/demo-api:9cd6f1b,grafana/k6:2.2.0,"((15, 10), (60, 280.0), (55, 280.0), (25, 10))",2026-12-10T05:34:33.444999933+00:00,2026-12-10T05:37:08.444999933+00:00,2026-12-10T05:38:18.444999933+00:00,27829.0,0.00010780121456035071,45.0,2406.3206515999996,3358.437571519999,2.0,2.0,0.125,100.0,0.0,,,,0.0,0.4500709885558969,46.0,17.73836616847826,46.0,0.0
+1,interrupted,pas-bench-20261210-110315-931936000-2,reactive,ramp,2.0,280.0,100.0,6.0,20.0,155.0,70.0,30.0,120.0,0.2,80.0,50.0,pas/demo-api:9cd6f1b,grafana/k6:2.2.0,"((15, 10), (60, 280.0), (55, 280.0), (25, 10))",,,,,,,,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-110315-931936000-3,predictive,ramp,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-110315-931936000-4,hybrid,ramp,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-110315-931936000-5,reactive,spike,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-110315-931936000-6,predictive,spike,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-110315-931936000-7,hybrid,spike,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-110315-931936000-8,static,spike,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-110315-931936000-9,predictive,sustained,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-110315-931936000-10,hybrid,sustained,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-110315-931936000-11,static,sustained,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+1,pending,pas-bench-20261210-110315-931936000-12,reactive,sustained,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
